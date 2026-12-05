@@ -1,0 +1,172 @@
+@import "tailwindcss";
+@import "@fontsource-variable/fraunces";
+@import "@fontsource-variable/manrope";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * JamTime palette — warm "late-night studio": ink-black wood, cream paper,
+ * amber tape-counter light, coral record lamp.
+ */
+@theme {
+  --font-display: "Fraunces Variable", ui-serif, Georgia, serif;
+  --font-sans: "Manrope Variable", ui-sans-serif, system-ui, sans-serif;
+
+  --color-ink-950: #0f0d0b;
+  --color-ink-900: #14110f;
+  --color-ink-850: #1a1613;
+  --color-ink-800: #211c18;
+  --color-ink-700: #2d2621;
+  --color-ink-600: #3d342d;
+  --color-ink-500: #5b4f45;
+  --color-paper-50: #fbf7ef;
+  --color-paper-100: #f7f1e5;
+  --color-paper-200: #efe5d2;
+  --color-paper-300: #e2d4bb;
+  --color-paper-400: #c9b89b;
+  --color-cream: #f3ead8;
+  --color-amber: #f2a541;
+  --color-amber-soft: #f7c77f;
+  --color-coral: #ef6f4f;
+  --color-teal: #7dd3c0;
+  --color-muted: #9d8f80;
+}
+
+:root {
+  --bg: var(--color-paper-100);
+  --surface: var(--color-paper-50);
+  --surface-2: var(--color-paper-200);
+  --line: color-mix(in oklab, var(--color-ink-900) 12%, transparent);
+  --text: var(--color-ink-900);
+  --text-dim: #6e6155;
+  --accent: #d9862a;
+  --live: var(--color-coral);
+  color-scheme: light;
+}
+
+.dark {
+  --bg: var(--color-ink-900);
+  --surface: var(--color-ink-850);
+  --surface-2: var(--color-ink-800);
+  --line: color-mix(in oklab, var(--color-cream) 10%, transparent);
+  --text: var(--color-cream);
+  --text-dim: var(--color-muted);
+  --accent: var(--color-amber);
+  --live: var(--color-coral);
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Subtle paper/grain texture gives the UI its analogue character. */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.035;
+  z-index: 0;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+}
+
+@layer components {
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 1.25rem;
+  }
+  .label {
+    font-size: 0.7rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--text-dim);
+    font-weight: 700;
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    border-radius: 999px;
+    padding: 0.55rem 1.1rem;
+    font-weight: 700;
+    font-size: 0.875rem;
+    transition: transform 0.12s ease, background 0.2s ease, opacity 0.2s;
+    border: 1px solid var(--line);
+    background: var(--surface-2);
+    color: var(--text);
+    cursor: pointer;
+  }
+  .btn:hover {
+    transform: translateY(-1px);
+  }
+  .btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+    transform: none;
+  }
+  .btn-primary {
+    background: var(--accent);
+    border-color: transparent;
+    color: var(--color-ink-900);
+  }
+  .btn-live {
+    background: var(--live);
+    border-color: transparent;
+    color: white;
+  }
+  .btn-ghost {
+    background: transparent;
+  }
+  .input {
+    width: 100%;
+    border-radius: 0.75rem;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    padding: 0.55rem 0.8rem;
+    color: var(--text);
+    font-size: 0.9rem;
+  }
+  .input:focus {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  .staff {
+    /* five-line music staff used as a divider */
+    height: 17px;
+    background-image: repeating-linear-gradient(to bottom, var(--line) 0 1px, transparent 1px 4px);
+  }
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+input[type="range"] {
+  accent-color: var(--accent);
+}
+
+@keyframes pulse-ring {
+  0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--live) 70%, transparent); }
+  70% { box-shadow: 0 0 0 10px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+.mic-dot-on {
+  animation: pulse-ring 1.6s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

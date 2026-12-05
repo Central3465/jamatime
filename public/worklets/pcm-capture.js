@@ -4,7 +4,9 @@
 class PcmCaptureProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.chunk = new Float32Array(Math.round(sampleRate / 10));
+    // Keep the size separately: transferring the buffer detaches this.chunk (length → 0).
+    this.size = Math.round(sampleRate / 10);
+    this.chunk = new Float32Array(this.size);
     this.fill = 0;
   }
 
@@ -17,9 +19,9 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
         let v = 0;
         for (let c = 0; c < channels; c++) v += input[c][i];
         this.chunk[this.fill++] = v / channels;
-        if (this.fill === this.chunk.length) {
+        if (this.fill === this.size) {
           this.port.postMessage(this.chunk, [this.chunk.buffer]);
-          this.chunk = new Float32Array(this.chunk.length);
+          this.chunk = new Float32Array(this.size);
           this.fill = 0;
         }
       }

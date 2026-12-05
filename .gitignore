@@ -13,3 +13,4 @@ src-tauri/gen
 android
 ios
 test-results
+e2e/screenshots/failure.png
