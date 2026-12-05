@@ -66,3 +66,18 @@ describe("summarizeSession", () => {
     expect(s.source).toBe("auto");
   });
 });
+
+describe("absorbShortUnidentified", () => {
+  it("credits a short unidentified lead-in to the instrument that follows", () => {
+    const T0 = 1_760_000_000;
+    const s = summarizeSession("s1", [...run(T0, T0 + 4, null, 2), ...run(T0 + 4, T0 + 100, "violin")], { timeoutSeconds: 15 })!;
+    expect(s.segments.map((g) => g.instrumentId)).toEqual(["violin"]);
+    expect(s.segments[0].startedAt).toBe(T0);
+    expect(s.durationSeconds).toBe(99); // violin beats every 5 s end at +99 s
+  });
+  it("keeps long unidentified stretches", () => {
+    const T0 = 1_760_000_000;
+    const s = summarizeSession("s1", [...run(T0, T0 + 60, null), ...run(T0 + 60, T0 + 100, "violin")], { timeoutSeconds: 15 })!;
+    expect(s.segments.map((g) => g.instrumentId)).toEqual([null, "violin"]);
+  });
+});

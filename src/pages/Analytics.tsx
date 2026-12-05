@@ -56,7 +56,7 @@ export default function Analytics() {
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Stat label="Total invested" value={formatHours(data.total)} accent hint={`${segments.length ? formatDuration(data.total) : "no sessions yet"}`} />
         <Stat label="Last 30 days" value={formatDuration(data.last30)} hint={trend === null ? "—" : `${trend >= 0 ? "▲" : "▼"} ${Math.abs(trend)}% vs previous 30 days`} />
-        <Stat label="Current streak" value={`${data.st.current} days`} hint={`longest ${data.st.longest} days`} />
+        <Stat label="Current streak" value={plural(data.st.current, "day")} hint={`longest ${plural(data.st.longest, "day")}`} />
         <Stat label="Active days" value={`${data.activeDays}/30`} hint={data.activeDays ? `avg ${formatDuration(data.last30 / data.activeDays)} per active day` : undefined} />
       </div>
 
@@ -124,3 +124,5 @@ export default function Analytics() {
     </div>
   );
 }
+
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;

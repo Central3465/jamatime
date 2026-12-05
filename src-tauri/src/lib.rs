@@ -23,7 +23,7 @@ pub fn run() {
 mod linux_media {
     use tauri::Manager;
     use webkit2gtk::{PermissionRequestExt, SettingsExt, UserMediaPermissionRequest, WebViewExt};
-    use webkit2gtk::glib::Cast;
+    use webkit2gtk::glib::prelude::ObjectExt;
 
     pub fn enable(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         if let Some(window) = app.get_webview_window("main") {
