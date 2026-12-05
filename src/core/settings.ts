@@ -24,6 +24,8 @@ export interface AppSettings {
   ignoreLikelyRecordings: boolean;
   /** Pause tracking while speech dominates. */
   ignoreSpeech: boolean;
+  /** Count music whose instrument couldn't be identified (as "Unidentified"). */
+  trackUnidentified: boolean;
   /** Days to keep raw heartbeats after a session is finalised (segments are kept forever). */
   heartbeatRetentionDays: number;
   /** Show raw model labels in the live view. */
@@ -46,6 +48,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   weekStart: 1,
   ignoreLikelyRecordings: true,
   ignoreSpeech: true,
+  trackUnidentified: false,
   heartbeatRetentionDays: 90,
   showModelDebug: false,
   micNoiseSuppression: false,
@@ -69,6 +72,7 @@ const VALIDATORS: { [K in keyof AppSettings]: Validator } = {
   weekStart: (v) => v === 0 || v === 1,
   ignoreLikelyRecordings: bool,
   ignoreSpeech: bool,
+  trackUnidentified: bool,
   heartbeatRetentionDays: num(1, 3650),
   showModelDebug: bool,
   micNoiseSuppression: bool,

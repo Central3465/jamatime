@@ -1,4 +1,4 @@
-import { deriveSegments, segmentSource, type DurationOptions } from "./durations";
+import { deriveSegments, segmentSource, type DerivedSegment, type DurationOptions } from "./durations";
 import { uuid } from "./ids";
 import type { PracticeHeartbeat, SessionSegment, SessionSource } from "./types";
 
@@ -23,7 +23,7 @@ export function summarizeSession(
   heartbeats: readonly PracticeHeartbeat[],
   opts: DurationOptions,
 ): SessionSummary | null {
-  const derived = deriveSegments(heartbeats, opts);
+  const derived = absorbShortUnidentified(deriveSegments(heartbeats, opts));
   if (derived.length === 0) return null;
 
   const segments: SessionSegment[] = derived.map((d) => ({
@@ -82,3 +82,35 @@ export function summarizeSegments(segments: SessionSegment[]): SessionSummary {
 }
 
 const round3 = (x: number) => Math.round(x * 1000) / 1000;
+
+/** Unidentified stretches shorter than this are merged into an adjacent identified segment. */
+export const ABSORB_UNIDENTIFIED_SECONDS = 10;
+
+/**
+ * The classifier often needs a second or two to commit to an instrument when
+ * playing starts. Rather than showing "Unidentified · 2s" before every
+ * segment, short unidentified stretches that touch an identified segment are
+ * credited to it.
+ */
+export function absorbShortUnidentified(segments: DerivedSegment[]): DerivedSegment[] {
+  const out = segments.map((s) => ({ ...s, sources: new Set(s.sources) }));
+  for (let i = 0; i < out.length; i++) {
+    const s = out[i];
+    if (s.instrumentId !== null || s.durationSeconds >= ABSORB_UNIDENTIFIED_SECONDS) continue;
+    const next = out[i + 1];
+    const prev = out[i - 1];
+    const target =
+      next && next.instrumentId !== null && next.startedAt - s.endedAt < 1
+        ? next
+        : prev && prev.instrumentId !== null && s.startedAt - prev.endedAt < 1
+          ? prev
+          : null;
+    if (!target) continue;
+    target.startedAt = Math.min(target.startedAt, s.startedAt);
+    target.endedAt = Math.max(target.endedAt, s.endedAt);
+    target.durationSeconds += s.durationSeconds;
+    out.splice(i, 1);
+    i--;
+  }
+  return out;
+}

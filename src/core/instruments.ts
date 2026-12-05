@@ -21,6 +21,12 @@ export interface BuiltinInstrumentDef {
   family: InstrumentFamily;
   color: string;
   labels: LabelWeight[];
+  /**
+   * Lowest fundamental the instrument can physically produce (Hz), with a
+   * little tolerance. Used as a prior: a confident pitch below this rules the
+   * instrument out for that frame. Omitted for unpitched/very wide instruments.
+   */
+  minPitchHz?: number;
 }
 
 export const BUILTIN_INSTRUMENTS: BuiltinInstrumentDef[] = [
@@ -29,6 +35,7 @@ export const BUILTIN_INSTRUMENTS: BuiltinInstrumentDef[] = [
     name: "Flute",
     family: "woodwind",
     color: "#7dd3c0",
+    minPitchHz: 240,
     labels: [
       { label: "Flute", weight: 1 },
       { label: "Wind instrument, woodwind instrument", weight: 0.5 },
@@ -51,6 +58,7 @@ export const BUILTIN_INSTRUMENTS: BuiltinInstrumentDef[] = [
     name: "Violin",
     family: "strings",
     color: "#ef8a62",
+    minPitchHz: 188,
     labels: [
       { label: "Violin, fiddle", weight: 1 },
       { label: "Bowed string instrument", weight: 0.45 },
@@ -63,6 +71,7 @@ export const BUILTIN_INSTRUMENTS: BuiltinInstrumentDef[] = [
     name: "Guitar",
     family: "strings",
     color: "#c792ea",
+    minPitchHz: 78,
     labels: [
       { label: "Guitar", weight: 1 },
       { label: "Acoustic guitar", weight: 1 },
@@ -87,8 +96,9 @@ export const BUILTIN_INSTRUMENTS: BuiltinInstrumentDef[] = [
       { label: "Drum roll", weight: 0.9 },
       { label: "Rimshot", weight: 0.9 },
       { label: "Hi-hat", weight: 0.9 },
+      { label: "Drum machine", weight: 0.9 },
       { label: "Cymbal", weight: 0.8 },
-      { label: "Percussion", weight: 0.6 },
+      { label: "Percussion", weight: 0.4 },
     ],
   },
   {
@@ -96,6 +106,7 @@ export const BUILTIN_INSTRUMENTS: BuiltinInstrumentDef[] = [
     name: "Saxophone",
     family: "woodwind",
     color: "#e0a458",
+    minPitchHz: 100,
     labels: [
       { label: "Saxophone", weight: 1 },
       { label: "Wind instrument, woodwind instrument", weight: 0.4 },
@@ -106,6 +117,7 @@ export const BUILTIN_INSTRUMENTS: BuiltinInstrumentDef[] = [
     name: "Trumpet",
     family: "brass",
     color: "#ffd166",
+    minPitchHz: 160,
     labels: [
       { label: "Trumpet", weight: 1 },
       { label: "Brass instrument", weight: 0.6 },
@@ -116,6 +128,7 @@ export const BUILTIN_INSTRUMENTS: BuiltinInstrumentDef[] = [
     name: "Cello",
     family: "strings",
     color: "#a8805a",
+    minPitchHz: 62,
     labels: [
       { label: "Cello", weight: 1 },
       { label: "Double bass", weight: 0.5 },
@@ -190,3 +203,7 @@ export function labelWeightsFor(instrument: Pick<Instrument, "id" | "modelLabels
 }
 
 export const UNKNOWN_INSTRUMENT_COLOR = "#8a8178";
+
+export function minPitchFor(id: string): number | undefined {
+  return BUILTIN_INSTRUMENTS.find((b) => b.id === id)?.minPitchHz;
+}
