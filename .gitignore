@@ -1,0 +1,15 @@
+node_modules
+dist
+dev-dist
+*.local
+.DS_Store
+# Copied from node_modules on install (scripts/copy-mediapipe-wasm.mjs)
+public/mediapipe/
+# Evaluation data (downloaded / generated, see eval/README.md)
+eval/data/
+eval/results/*.raw.json
+src-tauri/target
+src-tauri/gen
+android
+ios
+test-results
