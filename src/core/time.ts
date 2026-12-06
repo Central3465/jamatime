@@ -67,7 +67,9 @@ export function formatClock(seconds: number): string {
   return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
+/** "12.5h" for big totals; under an hour falls back to minutes ("0.0h" says nothing). */
 export function formatHours(seconds: number): string {
+  if (seconds < 3600) return formatDuration(seconds);
   const h = seconds / 3600;
   return h >= 100 ? `${Math.round(h)}h` : `${h.toFixed(1)}h`;
 }

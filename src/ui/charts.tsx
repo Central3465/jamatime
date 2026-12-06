@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
 import { useApp } from "../app/AppContext";
 import { formatDuration } from "../core/time";
 
@@ -6,6 +6,21 @@ import { formatDuration } from "../core/time";
  * Hand-built SVG/HTML charts: thin marks with rounded data ends, recessive
  * axes, hover tooltips, legends for multi-series, and text in text inks.
  */
+
+/**
+ * Charts name and colour instruments from the local catalogue. A profile of
+ * another musician wraps its charts in this provider so their custom
+ * instruments show with their own names and colours.
+ */
+export interface InstrumentLookup {
+  instrumentName: (id: string | null) => string;
+  instrumentColor: (id: string | null) => string;
+}
+export const InstrumentLookupContext = createContext<InstrumentLookup | null>(null);
+function useLookup(): InstrumentLookup {
+  const app = useApp();
+  return useContext(InstrumentLookupContext) ?? app;
+}
 
 function Tooltip({ x, y, children }: { x: number | string; y: number; children: ReactNode }) {
   return (
@@ -19,7 +34,7 @@ function Tooltip({ x, y, children }: { x: number | string; y: number; children: 
 }
 
 export function Legend({ ids }: { ids: (string | null)[] }) {
-  const { instrumentName, instrumentColor } = useApp();
+  const { instrumentName, instrumentColor } = useLookup();
   if (ids.length < 2) return null;
   return (
     <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-[var(--text-dim)]">
@@ -44,7 +59,7 @@ export interface BarDatum {
 
 /** Vertical stacked bars (seconds), coloured by instrument. */
 export function StackedBars({ data, height = 180, labelEvery = 1, goalLine }: { data: BarDatum[]; height?: number; labelEvery?: number; goalLine?: number }) {
-  const { instrumentColor, instrumentName } = useApp();
+  const { instrumentColor, instrumentName } = useLookup();
   const [hover, setHover] = useState<number | null>(null);
   const totals = data.map((d) => d.stacks.reduce((a, s) => a + s.value, 0));
   const max = Math.max(goalLine ?? 0, ...totals, 60);
@@ -134,7 +149,7 @@ function niceTicks(max: number): number[] {
 
 /** Ranked horizontal bars: practice time per instrument (part-to-whole). */
 export function InstrumentBars({ totals }: { totals: Map<string | null, number> }) {
-  const { instrumentName, instrumentColor } = useApp();
+  const { instrumentName, instrumentColor } = useLookup();
   const rows = [...totals.entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
   const sum = rows.reduce((a, [, v]) => a + v, 0);
   const max = rows[0]?.[1] ?? 1;

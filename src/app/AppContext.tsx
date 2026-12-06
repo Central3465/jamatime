@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AccountManager, type AccountState } from "../account/account";
 import { YamnetClassifier } from "../audio/yamnet";
 import { UNKNOWN_INSTRUMENT_COLOR } from "../core/instruments";
 import { DEFAULT_SETTINGS, type AppSettings } from "../core/settings";
@@ -17,6 +18,7 @@ export interface Toast {
 interface AppContextValue {
   store: Store;
   live: LiveTracking;
+  account: AccountManager;
   settings: AppSettings;
   instruments: Instrument[];
   goals: PracticeGoal[];
@@ -69,6 +71,17 @@ export function useLive(): LiveState {
   return state;
 }
 
+/** Subscribes to account / sync state. */
+export function useAccount(): AccountState {
+  const { account } = useApp();
+  const [state, setState] = useState(account.state);
+  useEffect(() => {
+    setState(account.state);
+    return account.subscribe(setState);
+  }, [account]);
+  return state;
+}
+
 function useSystemDark(): boolean {
   const [dark, setDark] = useState(() => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? true);
   useEffect(() => {
@@ -84,6 +97,7 @@ function useSystemDark(): boolean {
 interface Boot {
   store: Store;
   live: LiveTracking;
+  account: AccountManager;
   settings: AppSettings;
   instruments: Instrument[];
   goals: PracticeGoal[];
@@ -96,6 +110,7 @@ function bootOnce(onSessionChanged: () => void): Promise<Boot> {
     const driver = await openDatabase();
     const store = await Store.open(driver, { device: deviceId(), platform: platformLabel() });
     const [s, inst, g] = await Promise.all([store.getSettings(), store.listInstruments(), store.listGoals()]);
+    const account = new AccountManager(store, { label: `JamTime ${platformLabel()}` });
     const live = new LiveTracking({
       store,
       classifier: new YamnetClassifier({ baseUrl: import.meta.env.BASE_URL }),
@@ -103,12 +118,17 @@ function bootOnce(onSessionChanged: () => void): Promise<Boot> {
       instruments: inst,
       device: deviceId(),
       platform: platformLabel(),
-      onSessionChanged: () => sessionListeners.forEach((f) => f()),
+      onSessionChanged: () => {
+        sessionListeners.forEach((f) => f());
+        account.notifyChanged();
+      },
     });
     // Close sessions left open by a crash/reload, and apply heartbeat retention.
     await live.tracker.recover();
-    await store.pruneHeartbeats(s.heartbeatRetentionDays);
-    return { store, live, settings: s, instruments: inst, goals: g };
+    // Signed in: keep heartbeats the server hasn't received yet.
+    await store.pruneHeartbeats(s.heartbeatRetentionDays, { keepUnsynced: account.signedIn });
+    void account.start();
+    return { store, live, account, settings: s, instruments: inst, goals: g };
   })();
   sessionListeners.add(onSessionChanged);
   return bootPromise;
@@ -165,6 +185,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => clearInterval(t);
   }, [boot, invalidate]);
 
+  // Any local data change (edits, deletes, manual sessions) is queued for sync.
+  useEffect(() => {
+    if (boot && dataVersion > 0) boot.account.notifyChanged();
+  }, [boot, dataVersion]);
+
   const resolvedTheme: "dark" | "light" = settings.theme === "system" ? (systemDark ? "dark" : "light") : settings.theme;
   useEffect(() => {
     document.documentElement.classList.toggle("dark", resolvedTheme === "dark");
@@ -183,6 +208,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return {
       store: boot.store,
       live: boot.live,
+      account: boot.account,
       settings,
       instruments,
       goals,

@@ -140,6 +140,18 @@ CREATE TABLE user_settings (
 );
 `,
   },
+  {
+    version: 2,
+    name: "sync_tracking",
+    // Account sync (see account/sync.ts): which rows the server already has.
+    sql: `
+ALTER TABLE practice_heartbeats ADD COLUMN synced INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE practice_sessions ADD COLUMN synced_at REAL;
+ALTER TABLE instruments ADD COLUMN synced_at REAL;
+CREATE INDEX idx_heartbeats_unsynced ON practice_heartbeats(time) WHERE synced = 0;
+CREATE INDEX idx_sessions_unsynced ON practice_sessions(updated_at) WHERE synced_at IS NULL OR synced_at < updated_at;
+`,
+  },
 ];
 
 export async function migrate(driver: SqlDriver): Promise<number[]> {

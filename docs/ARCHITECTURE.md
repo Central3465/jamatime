@@ -92,10 +92,45 @@ One schema (`src/db/migrations.ts`) on every platform:
 
 Native drivers fall back to sql.js if they fail to open.
 
-## Future sync (not built)
+## Accounts, sync and the server
 
-Every row has a client-generated UUID, `updated_at` and (where deletable) a
-`deleted_at` tombstone; heartbeats are immutable apart from corrections and
-carry a content hash; `device`/`platform` are recorded. A sync service can
-therefore exchange rows since a watermark with last-writer-wins on mutable
-rows and union on heartbeats, without schema changes.
+`server/` is a small Node process (Hono) over **one SQLite file** (`node:sqlite`,
+no native build). It also serves the built web app.
+
+| table | role |
+|---|---|
+| `users` | username (case-insensitive), scrypt password hash, profile, privacy flags, role, ban fields, `leaderboard_hidden` |
+| `auth_tokens` | SHA-256 of bearer tokens, sliding 90-day expiry, per-device label |
+| `heartbeats` | every account's heartbeats; `UNIQUE(user_id, fields_hash)`; `verified_seconds` per heartbeat |
+| `sessions`, `segments` | what each app shows (incl. manual/edited), last-writer-wins on `updated_at`; `voided_at` set by admins |
+| `instruments` | each account's catalogue (names/colours of custom instruments) |
+| `admin_actions` | audit log of bans, unbans, hiding, voids, role changes |
+
+**Sync** (`src/account/`): the app stays local-first. Local migration 2 adds
+`synced` / `synced_at` markers; a background loop (every minute, after each
+session, on reconnect) uploads unsynced heartbeats, changed sessions and
+instruments in batches; the server validates every item separately and reports
+rejects. Corrections re-send heartbeats with their original hash (the server
+relabels them); deletions travel as tombstones. Signing in to a different
+account re-uploads the device's history to it. Notes, goals and settings never
+leave the device.
+
+**Verified time** (`server/verify.ts`) is Hackatime's rule run server-side over
+an account's *merged* heartbeat timeline: each `playing` heartbeat earns the gap
+to the previous heartbeat (≤ 65 s, previous also `playing`), `paused` breaks the
+chain, heartbeats of deleted/voided sessions are skipped. Because devices are
+merged, the same minute on two devices counts once. It is stored per heartbeat,
+recomputed only around new uploads, so any window is one indexed `SUM`. The
+leaderboard (7 days / 30 days / all time, optionally per instrument) ranks
+verified time; manual sessions never count. In the end-to-end test the server's
+number matched the app's own session total to within 2 s.
+
+**Moderation** (`/admin`): user search, ban with a reason (revokes all tokens;
+sign-in shows the reason; hidden from leaderboard and profiles), hide from
+leaderboard without banning, void individual sessions, promote/demote admins,
+recompute. The heartbeat explorer plots confidence, input level, pause markers
+and verified coverage over time with the raw log and CSV export.
+`server/fraud.ts` raises *signals for a human* — constant confidence, constant
+input level, machine-perfect intervals, unknown detector, overlapping devices,
+unbroken runs over 4 h, days over 8 h, late uploads, low confidence, mostly
+manual — never automatic bans.

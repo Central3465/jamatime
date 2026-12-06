@@ -35,6 +35,8 @@ export default defineConfig({
         maximumFileSizeToCacheInBytes: 30 * 1024 * 1024,
         globPatterns: ["**/*.{js,css,html,svg,png,woff2,wasm}"],
         globIgnores: ["**/audio_wasm_module_internal.*"],
+        // Never serve API calls from the service worker's cache.
+        navigateFallbackDenylist: [/^\/api\//],
         runtimeCaching: [
           {
             urlPattern: /\/models\/.*\.tflite$/,
@@ -46,7 +48,13 @@ export default defineConfig({
     }),
   ],
   clearScreen: false,
-  server: { port: 5173, strictPort: true, host: process.env.TAURI_DEV_HOST || false },
+  server: {
+    port: 5173,
+    strictPort: true,
+    host: process.env.TAURI_DEV_HOST || false,
+    // `npm run server` runs the account API on :8787; the web app calls it on its own origin.
+    proxy: { "/api": { target: process.env.JAMTIME_API ?? "http://localhost:8787", changeOrigin: false } },
+  },
   envPrefix: ["VITE_", "TAURI_ENV_"],
   build: {
     target: "es2022",
