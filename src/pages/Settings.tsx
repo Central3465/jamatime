@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { useApp, useLive } from "../app/AppContext";
 import { queryMicPermission, type MicPermission } from "../audio/capture";
 import { formatDuration } from "../core/time";
@@ -57,7 +58,14 @@ export default function Settings() {
 
   return (
     <div>
-      <PageHeader eyebrow="Settings" title="Make it yours" />
+      <PageHeader eyebrow="Settings" title="Make it yours">
+        <Link className="btn" to="/instruments">
+          Instruments
+        </Link>
+        <Link className="btn" to="/account">
+          Account
+        </Link>
+      </PageHeader>
       <div className="grid gap-4 lg:grid-cols-2">
         <Section title="Profile & appearance">
           <Field label="Display name">
@@ -125,7 +133,7 @@ export default function Settings() {
           <Slider label="Streak minimum" value={settings.streakMinMinutes} min={1} max={120} step={1} format={(v) => `${v} min/day`} onChange={set("streakMinMinutes")} />
         </Section>
 
-        <Section title="Privacy" desc={<span className="inline-flex items-start gap-2"><ShieldIcon size={16} className="mt-0.5 shrink-0" />Audio is analysed on-device in ~1-second windows held only in memory. JamTime never records, stores or uploads audio — only “what instrument, how confident, when”. There is no account and no server.</span>}>
+        <Section title="Privacy" desc={<span className="inline-flex items-start gap-2"><ShieldIcon size={16} className="mt-0.5 shrink-0" />Audio is analysed on-device in ~1-second windows held only in memory. JamTime never records, stores or uploads audio — only “what instrument, how confident, when”. Accounts are optional: signed out, nothing leaves this device; signed in, heartbeats and session summaries sync to your JamTime server (<Link className="underline" to="/account">Account</Link>).</span>}>
           <Slider label="Keep raw heartbeats for" value={settings.heartbeatRetentionDays} min={7} max={365} step={1} format={(v) => `${v} days`} onChange={set("heartbeatRetentionDays")} hint="Sessions and their instrument segments are kept; only the fine-grained heartbeat log is pruned." />
           <button
             className="btn"

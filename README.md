@@ -9,8 +9,11 @@ it as practice sessions, with goals, streaks and analytics. Switch from flute to
 piano and back, and the session shows exactly that.
 
 It is local-first and private: audio is analysed on your device in one-second
-windows held only in memory. Nothing is recorded, nothing is uploaded, there is
-no account and no server.
+windows held only in memory. Nothing is ever recorded. Accounts are optional:
+signed out, nothing leaves the device; signed in, the app syncs heartbeats and
+session summaries (never audio, never notes) to a JamTime server, which powers a
+leaderboard, public profiles and an admin dashboard for reviewing suspicious
+heartbeats — like Hackatime.
 
 ## Status
 
@@ -22,7 +25,8 @@ no account and no server.
 | Web / PWA (sql.js + IndexedDB, offline service worker) | ✅ built and tested |
 | Desktop (Tauri 2, native SQLite via rusqlite) | 🟡 builds and boots on Linux (under Xvfb): native DB created, migrated and seeded. Microphone inside WebKitGTK not yet tested (no audio device here); macOS/Windows not built |
 | Mobile (Capacitor, native SQLite) | 🟡 Android project generates with mic permissions; not built (no Android SDK / Xcode here) |
-| Accounts, cloud sync, public profiles | ⏳ not built — schema is sync-ready (UUIDs, `updated_at`, tombstones) |
+| Accounts, sync, leaderboard, profiles, account settings | ✅ working: Node server + one shared SQLite file; API, sync and full browser flow tested |
+| Admin dashboard: bans, leaderboard hiding, voiding sessions, heartbeat explorer, fraud signals, audit log | ✅ working, tested (API + browser) |
 
 ## Quick start
 
@@ -31,7 +35,25 @@ npm install            # also copies the MediaPipe WASM runtime into public/
 npm run dev            # http://localhost:5173
 npm test               # unit + integration tests (Vitest)
 npm run build && npm run e2e     # full-app test with a fake microphone
+npm run build && npm run e2e:accounts   # accounts, sync, leaderboard, admin (real server)
 ```
+
+### Running the server (accounts, leaderboard, admin)
+
+```bash
+npm run build
+JAMTIME_ADMINS=yourname npm run server   # API + web app on http://localhost:8787
+```
+
+During development run `npm run server` next to `npm run dev`; Vite proxies
+`/api` to it. Settings (environment variables): `JAMTIME_PORT` (8787),
+`JAMTIME_DB` (`data/jamtime.sqlite`), `JAMTIME_ADMINS` (comma-separated
+usernames that become admins when they sign up and at every start),
+`JAMTIME_REGISTRATION=closed`, `JAMTIME_CORS_ORIGINS`, `JAMTIME_STATIC`
+(`dist`). Admin CLI: `npm run server:cli -- promote|demote|unban <username>`,
+`users`, `recompute`. The server needs Node 22.13+ (built-in `node:sqlite`).
+Desktop and mobile builds talk to a server set under Account → Server
+address (or `VITE_JAMTIME_SERVER` at build time); put it behind HTTPS.
 
 The YAMNet model (`public/models/yamnet.tflite`, 4 MB, Apache-2.0, Google) is
 committed; `npm run fetch-model -- --force` re-downloads it.
@@ -82,6 +104,17 @@ flute/clarinet/sax) are the hardest cases.
   background tabs; the desktop/mobile apps are better for long sessions.
 * On **iOS**, WKWebView requires the app to be in the foreground to capture audio.
 * A crash loses at most one heartbeat interval (5 s) of the final stretch.
+* **Accounts:** no e-mail, so no password reset — an admin can't recover a
+  forgotten password either (delete and re-register). Sign-in tokens live in
+  the app's localStorage. The server is one process with an in-memory rate
+  limiter; run one instance behind a TLS reverse proxy.
+* **Leaderboard trust:** the server only sees what clients send. It re-derives
+  time from heartbeats (silence and overlapping devices never count, manual
+  sessions don't count), and the admin signals catch crude scripts, but a
+  determined cheat who imitates the tracker's noise can't be detected
+  automatically — that's what the human review is for, as in Hackatime.
+* Heartbeats pruned on a device before it was ever signed in can't be
+  uploaded, so older practice may count in the profile but not in verified time.
 
 ## Docs
 

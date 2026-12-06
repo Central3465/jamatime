@@ -229,3 +229,53 @@ export function InstrumentSelect({
     </select>
   );
 }
+
+/** Initials avatar; colour comes from the musician's main instrument. */
+export function Avatar({ name, color, size = 40 }: { name: string; color?: string; size?: number }) {
+  const initials =
+    name
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((w) => w[0]?.toUpperCase() ?? "")
+      .join("") || "?";
+  const c = color ?? "var(--accent)";
+  return (
+    <span
+      className="inline-grid shrink-0 place-items-center rounded-full font-display font-semibold"
+      style={{ width: size, height: size, fontSize: size * 0.38, background: `color-mix(in oklab, ${c} 26%, var(--surface))`, color: "var(--text)", boxShadow: `inset 0 0 0 2px color-mix(in oklab, ${c} 70%, transparent)` }}
+      aria-hidden
+    >
+      {initials}
+    </span>
+  );
+}
+
+/** Pill selector used for periods/filters. */
+export function Segmented<T extends string>({ value, options, onChange, label }: { value: T; options: { value: T; label: string }[]; onChange: (v: T) => void; label: string }) {
+  return (
+    <div className="flex gap-1" role="group" aria-label={label}>
+      {options.map((o) => (
+        <button
+          key={o.value}
+          aria-pressed={value === o.value}
+          onClick={() => onChange(o.value)}
+          className={`rounded-full px-3 py-1.5 text-xs font-bold ${value === o.value ? "bg-[var(--text)] text-[var(--bg)]" : "text-[var(--text-dim)] hover:bg-[var(--surface-2)]"}`}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Relative time like "3 min ago" / "2 days ago". */
+export function timeAgo(ts: number | null, now = Date.now() / 1000): string {
+  if (ts == null) return "never";
+  const d = Math.max(0, now - ts);
+  if (d < 45) return "just now";
+  if (d < 3600) return `${Math.round(d / 60)} min ago`;
+  if (d < 86400) return `${Math.round(d / 3600)} h ago`;
+  const days = Math.round(d / 86400);
+  return days < 60 ? `${days} day${days === 1 ? "" : "s"} ago` : new Date(ts * 1000).toLocaleDateString();
+}

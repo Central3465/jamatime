@@ -15,6 +15,7 @@ import type {
   SessionSegment,
   SessionWithSegments,
 } from "../core/types";
+import type { SyncHeartbeat, SyncInstrument, SyncRequest, SyncSession } from "../core/api";
 import type { SqlDriver, SqlExecutor, SqlValue } from "./driver";
 import { migrate } from "./migrations";
 
@@ -353,7 +354,7 @@ export class Store {
     assert(await this.getInstrument(instrumentId), `Unknown instrument "${instrumentId}"`);
     const changed = await this.driver.transaction(async (tx) => {
       const r = await tx.execute(
-        `UPDATE practice_heartbeats SET instrument_id = ?, source = 'corrected'
+        `UPDATE practice_heartbeats SET instrument_id = ?, source = 'corrected', synced = 0
          WHERE session_id = ? AND time >= ? AND time <= ? AND status = 'playing' AND (instrument_id IS NULL OR instrument_id <> ?)`,
         [instrumentId, sessionId, from, to, instrumentId],
       );
@@ -364,11 +365,16 @@ export class Store {
     return changed;
   }
 
-  /** Deletes raw heartbeats of completed sessions older than the retention window. */
-  async pruneHeartbeats(retentionDays: number): Promise<number> {
+  /**
+   * Deletes raw heartbeats of completed sessions older than the retention
+   * window. With `keepUnsynced` (signed in to an account), heartbeats the
+   * server hasn't received yet are kept until they are uploaded.
+   */
+  async pruneHeartbeats(retentionDays: number, opts: { keepUnsynced?: boolean } = {}): Promise<number> {
     const cutoff = nowSeconds() - retentionDays * 86400;
     const r = await this.driver.execute(
-      `DELETE FROM practice_heartbeats WHERE time < ? AND session_id IN (SELECT id FROM practice_sessions WHERE status = 'completed')`,
+      `DELETE FROM practice_heartbeats WHERE time < ? ${opts.keepUnsynced ? "AND synced = 1" : ""}
+       AND session_id IN (SELECT id FROM practice_sessions WHERE status = 'completed')`,
       [cutoff],
     );
     return r.changes;
@@ -632,6 +638,114 @@ export class Store {
 
   async restoreSession(sessionId: string): Promise<void> {
     await this.driver.execute(`UPDATE practice_sessions SET deleted_at = NULL, updated_at = ? WHERE id = ?`, [nowSeconds(), sessionId]);
+  }
+
+  // -------------------------------------------------------------------- sync
+
+  /**
+   * The next batch of changes the account server hasn't seen: instruments and
+   * sessions changed since their last upload, and heartbeats never uploaded
+   * (or relabelled by a correction). Sessions referenced by the heartbeats are
+   * always included so the server can attach them. Notes, goals and settings
+   * stay on the device.
+   */
+  async syncBatch(limits: { heartbeats: number; sessions: number }): Promise<SyncRequest> {
+    const instRows = await this.driver.select<Row>(`SELECT * FROM instruments WHERE synced_at IS NULL OR synced_at < updated_at`);
+    const hbRows = await this.driver.select<Row>(
+      `SELECT * FROM practice_heartbeats WHERE synced = 0 AND user_id = ? ORDER BY time, id LIMIT ?`,
+      [this.userId, limits.heartbeats],
+    );
+    const sessionIds = new Set(hbRows.map((r) => String(r.session_id)));
+    const dirty = await this.driver.select<Row>(
+      `SELECT id FROM practice_sessions WHERE (synced_at IS NULL OR synced_at < updated_at) AND user_id = ? ORDER BY updated_at LIMIT ?`,
+      [this.userId, limits.sessions],
+    );
+    for (const r of dirty) if (sessionIds.size < limits.sessions) sessionIds.add(String(r.id));
+    const sessions: SyncSession[] = [];
+    for (const id of sessionIds) {
+      const rows = await this.driver.select<Row>(`SELECT * FROM practice_sessions WHERE id = ?`, [id]);
+      if (!rows[0]) continue;
+      const ss = mapSession(rows[0]);
+      const segs = await this.driver.select<Row>(`SELECT * FROM session_segments WHERE session_id = ? ORDER BY started_at`, [id]);
+      sessions.push({
+        id: ss.id,
+        primaryInstrumentId: ss.primaryInstrumentId,
+        startedAt: ss.startedAt,
+        endedAt: ss.endedAt,
+        durationSeconds: ss.durationSeconds,
+        avgConfidence: ss.avgConfidence,
+        source: ss.source,
+        status: ss.status,
+        edited: ss.edited,
+        device: ss.device.slice(0, 64),
+        platform: ss.platform.slice(0, 64),
+        createdAt: ss.createdAt,
+        updatedAt: ss.updatedAt,
+        deletedAt: ss.deletedAt,
+        segments: segs.map(mapSegment).map((g) => ({
+          id: g.id,
+          instrumentId: g.instrumentId,
+          startedAt: g.startedAt,
+          endedAt: g.endedAt,
+          durationSeconds: g.durationSeconds,
+          source: g.source,
+        })),
+      });
+    }
+    const instruments: SyncInstrument[] = instRows.map(mapInstrument).map((i, k) => ({
+      id: i.id,
+      name: i.name,
+      family: i.family,
+      color: i.color,
+      isBuiltin: i.isBuiltin,
+      updatedAt: i.updatedAt,
+      deletedAt: n(instRows[k].deleted_at),
+    }));
+    const heartbeats: SyncHeartbeat[] = hbRows.map(mapHeartbeat).map((h) => ({
+      id: h.id,
+      sessionId: h.sessionId,
+      time: h.time,
+      instrumentId: h.instrumentId,
+      confidence: h.confidence,
+      status: h.status,
+      source: h.source,
+      detector: h.detector,
+      device: h.device.slice(0, 64),
+      platform: h.platform.slice(0, 64),
+      levelDb: h.levelDb,
+      fieldsHash: h.fieldsHash,
+    }));
+    return { instruments, sessions, heartbeats };
+  }
+
+  /**
+   * Records what the server accepted. Rows are marked with the version that
+   * was sent, so anything that changed while the upload was in flight stays
+   * pending for the next round.
+   */
+  async markSynced(batch: SyncRequest): Promise<void> {
+    await this.driver.transaction(async (tx) => {
+      for (const i of batch.instruments) await tx.execute(`UPDATE instruments SET synced_at = ? WHERE id = ? AND updated_at <= ?`, [i.updatedAt, i.id, i.updatedAt]);
+      for (const ss of batch.sessions) await tx.execute(`UPDATE practice_sessions SET synced_at = ? WHERE id = ? AND updated_at <= ?`, [ss.updatedAt, ss.id, ss.updatedAt]);
+      for (const h of batch.heartbeats) {
+        await tx.execute(`UPDATE practice_heartbeats SET synced = 1 WHERE id = ? AND COALESCE(instrument_id, '') = ? AND source = ?`, [h.id, h.instrumentId ?? "", h.source]);
+      }
+    });
+  }
+
+  async pendingSync(): Promise<{ sessions: number; heartbeats: number }> {
+    const a = await this.driver.select<{ c: number }>(`SELECT COUNT(*) AS c FROM practice_sessions WHERE synced_at IS NULL OR synced_at < updated_at`);
+    const b = await this.driver.select<{ c: number }>(`SELECT COUNT(*) AS c FROM practice_heartbeats WHERE synced = 0`);
+    return { sessions: Number(a[0]?.c ?? 0), heartbeats: Number(b[0]?.c ?? 0) };
+  }
+
+  /** Signing in to a different account: everything must be uploaded again. */
+  async markAllUnsynced(): Promise<void> {
+    await this.driver.transaction(async (tx) => {
+      await tx.execute(`UPDATE practice_heartbeats SET synced = 0`);
+      await tx.execute(`UPDATE practice_sessions SET synced_at = NULL`);
+      await tx.execute(`UPDATE instruments SET synced_at = NULL`);
+    });
   }
 
   // ------------------------------------------------------------------- notes
