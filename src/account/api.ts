@@ -6,11 +6,16 @@ import {
   type AdminUserDetail,
   type AdminUserRow,
   type AuthResponse,
+  type HeartbeatPage,
   type Leaderboard,
   type LeaderboardPeriod,
   type Me,
   type Profile,
   type ProfilePatch,
+  type SessionPage,
+  type SyncInstrument,
+  type SyncPullResponse,
+  type SyncSession,
   type SyncRequest,
   type SyncResponse,
   type TokenInfo,
@@ -92,6 +97,13 @@ export class ApiClient {
 
   // data
   sync = (batch: SyncRequest) => this.request<SyncResponse>("POST", "/sync", batch);
+  pull = (since: number) => this.request<SyncPullResponse>("GET", `/sync?since=${since}`);
+  myInstruments = () => this.request<SyncInstrument[]>("GET", "/me/instruments");
+  mySessions = (q: { from?: number; to?: number; instrument?: string; limit?: number; before?: string; deleted?: boolean } = {}) =>
+    this.request<SessionPage>("GET", `/me/sessions?${query({ ...q, deleted: q.deleted ? 1 : undefined })}`);
+  mySession = (id: string) => this.request<SyncSession>("GET", `/me/sessions/${encodeURIComponent(id)}`);
+  myHeartbeats = (q: { from?: number; to?: number; session?: string; limit?: number; after?: string } = {}) =>
+    this.request<HeartbeatPage>("GET", `/me/heartbeats?${query(q)}`);
   leaderboard = (period: LeaderboardPeriod, instrumentId: string | null) =>
     this.request<Leaderboard>("GET", `/leaderboard?period=${period}${instrumentId ? `&instrument=${encodeURIComponent(instrumentId)}` : ""}`);
   profile = (username: string) => this.request<Profile>("GET", `/users/${encodeURIComponent(username)}`);
@@ -101,11 +113,8 @@ export class ApiClient {
   adminUsers = (q: string, filter: string, sort: string) =>
     this.request<AdminUserRow[]>("GET", `/admin/users?q=${encodeURIComponent(q)}&filter=${filter}&sort=${sort}`);
   adminUser = (id: string) => this.request<AdminUserDetail>("GET", `/admin/users/${id}`);
-  adminHeartbeats = (id: string, q: { from?: number; to?: number; session?: string; before?: string; limit?: number }) => {
-    const p = new URLSearchParams();
-    for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== "") p.set(k, String(v));
-    return this.request<AdminHeartbeatPage>("GET", `/admin/users/${id}/heartbeats?${p}`);
-  };
+  adminHeartbeats = (id: string, q: { from?: number; to?: number; session?: string; before?: string; limit?: number }) =>
+    this.request<AdminHeartbeatPage>("GET", `/admin/users/${id}/heartbeats?${query(q)}`);
   adminBan = (id: string, reason: string) => this.request<AdminUserRow>("POST", `/admin/users/${id}/ban`, { reason });
   adminUnban = (id: string, reason = "") => this.request<AdminUserRow>("POST", `/admin/users/${id}/unban`, { reason });
   adminPatch = (id: string, patch: { leaderboardHidden?: boolean; role?: "admin" | "user"; reason?: string }) =>
@@ -114,4 +123,10 @@ export class ApiClient {
     this.request<{ ok: true }>("POST", `/admin/users/${id}/sessions/${encodeURIComponent(sessionId)}/${voided ? "void" : "unvoid"}`, { reason });
   adminRecompute = (id: string) => this.request<{ ok: true; changed: number }>("POST", `/admin/users/${id}/recompute`);
   adminAudit = (userId?: string) => this.request<AdminAuditEntry[]>("GET", `/admin/audit${userId ? `?user=${userId}` : ""}`);
+}
+
+function query(q: Record<string, string | number | undefined>): URLSearchParams {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== "") p.set(k, String(v));
+  return p;
 }

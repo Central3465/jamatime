@@ -4,14 +4,15 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { Hono } from "hono";
 import { createApp } from "./app";
-import { openDb } from "./db";
+import { databasePath, openDb } from "./db";
 
 /**
  * JamTime server: accounts, sync, leaderboard and the admin API on top of a
  * single SQLite file, plus (optionally) the built web app from dist/.
  *
- *   JAMTIME_PORT=8787            listen port
- *   JAMTIME_DB=data/jamtime.sqlite
+ *   PORT / JAMTIME_PORT=8787     listen port (Railway sets PORT)
+ *   DATABASE_URL=file:/data/jamtime.sqlite   the SQLite file (see databasePath in db.ts)
+ *   JAMTIME_DB=data/jamtime.sqlite           older name, used when DATABASE_URL is unset
  *   JAMTIME_ADMINS=alice,bob     usernames promoted to admin (at sign-up and at every start)
  *   JAMTIME_REGISTRATION=closed  disable sign-ups
  *   JAMTIME_CORS_ORIGINS=https://a.example,https://b.example   (default *)
@@ -19,7 +20,7 @@ import { openDb } from "./db";
  */
 const env = process.env;
 const port = Number(env.JAMTIME_PORT ?? env.PORT ?? 8787);
-const dbPath = resolve(env.JAMTIME_DB ?? "data/jamtime.sqlite");
+const dbPath = databasePath(env);
 const admins = (env.JAMTIME_ADMINS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 
 const db = openDb(dbPath);
@@ -45,7 +46,7 @@ if (staticDir && existsSync(resolve(staticDir, "index.html"))) {
 }
 
 const server = serve({ fetch: root.fetch, port }, (info) => {
-  console.log(`[jamtime] API on http://localhost:${info.port}/api/v1 — database ${dbPath}`);
+  console.log(`[jamtime] API listening on port ${info.port} (/api/v1) — database ${dbPath}`);
 });
 
 const shutdown = () => {

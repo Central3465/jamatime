@@ -5,8 +5,11 @@ import type {
   AdminUserRow,
   AuthResponse,
   Leaderboard,
+  HeartbeatPage,
   Profile,
+  SessionPage,
   SyncHeartbeat,
+  SyncPullResponse,
   SyncResponse,
   SyncSession,
   TokenInfo,
@@ -14,7 +17,7 @@ import type {
 import { heartbeatFieldsHash } from "../../src/core/hash";
 import { uuid } from "../../src/core/ids";
 import { createApp, type JamTimeApp } from "../app";
-import { openDb, type Db } from "../db";
+import { databasePath, openDb, type Db } from "../db";
 
 const T0 = 1_780_000_000; // a fixed "now" in 2026
 let clock = T0;
@@ -253,6 +256,94 @@ describe("sync and verified time", () => {
     // A stale copy from a slow device doesn't resurrect it.
     await sync(a.token, [{ session: { ...p.session, updatedAt: p.session.updatedAt + 20 }, heartbeats: [] }]);
     expect((await leaderboard("7d", a.token)).json.entries).toHaveLength(0);
+  });
+});
+
+describe("download (pull) and the read API", () => {
+  it("pages through everything that changed, then only new changes", async () => {
+    const { token } = await register("alice");
+    const a = practice({ start: T0 - 7200, seconds: 600, instrument: "flute" });
+    const b = practice({ start: T0 - 3600, seconds: 300, instrument: "piano" });
+    await sync(token, [a, b]);
+
+    // Small pages: every heartbeat arrives exactly once, each with its session.
+    const seen = new Set<string>();
+    let since = 0;
+    for (let i = 0; i < 100; i++) {
+      const r = await call<SyncPullResponse>("GET", `/sync?since=${since}&heartbeats=50&sessions=1`, { token });
+      expect(r.status).toBe(200);
+      const sessionIds = new Set(r.json.sessions.map((s) => s.id));
+      for (const h of r.json.heartbeats) {
+        expect(sessionIds.has(h.sessionId)).toBe(true);
+        seen.add(h.id);
+      }
+      since = r.json.cursor;
+      if (!r.json.more) break;
+    }
+    expect(seen.size).toBe(a.heartbeats.length + b.heartbeats.length);
+
+    // Caught up: nothing new.
+    const idle = await call<SyncPullResponse>("GET", `/sync?since=${since}`, { token });
+    expect(idle.json.sessions).toHaveLength(0);
+    expect(idle.json.heartbeats).toHaveLength(0);
+    expect(idle.json.more).toBe(false);
+
+    // A change (deleting a session) shows up after the cursor.
+    clock += 10;
+    await sync(token, [{ session: { ...b.session, deletedAt: clock, updatedAt: clock }, heartbeats: [] }]);
+    const next = await call<SyncPullResponse>("GET", `/sync?since=${since}`, { token });
+    expect(next.json.sessions.map((s) => [s.id, s.deletedAt])).toEqual([[b.session.id, clock]]);
+
+    // Another account's data never leaks.
+    const bob = await register("bobby");
+    const other = await call<SyncPullResponse>("GET", "/sync?since=0", { token: bob.token });
+    expect(other.json.sessions).toHaveLength(0);
+    expect(other.json.heartbeats).toHaveLength(0);
+    expect((await call("GET", "/sync")).status).toBe(401);
+  });
+
+  it("lists sessions and heartbeats with filters and cursors", async () => {
+    const { token } = await register("alice");
+    const runs = [0, 1, 2, 3, 4].map((k) => practice({ start: T0 - 86400 + k * 3600, seconds: 120, instrument: k % 2 ? "flute" : "piano" }));
+    await sync(token, runs);
+
+    const p1 = await call<SessionPage>("GET", "/me/sessions?limit=2", { token });
+    expect(p1.json.sessions.map((s) => s.id)).toEqual([runs[4].session.id, runs[3].session.id]);
+    expect(p1.json.sessions[0].segments).toHaveLength(1);
+    const p2 = await call<SessionPage>("GET", `/me/sessions?limit=10&before=${encodeURIComponent(p1.json.nextBefore!)}`, { token });
+    expect(p2.json.sessions).toHaveLength(3);
+    expect(p2.json.nextBefore).toBeNull();
+
+    const flute = await call<SessionPage>("GET", "/me/sessions?instrument=flute", { token });
+    expect(flute.json.sessions).toHaveLength(2);
+    const ranged = await call<SessionPage>("GET", `/me/sessions?from=${T0 - 86400 + 3600}&to=${T0 - 86400 + 3 * 3600}`, { token });
+    expect(ranged.json.sessions).toHaveLength(2);
+
+    const one = await call<SyncSession>("GET", `/me/sessions/${runs[0].session.id}`, { token });
+    expect(one.json.durationSeconds).toBeCloseTo(runs[0].session.durationSeconds, 3);
+    expect((await call("GET", "/me/sessions/nope", { token })).status).toBe(404);
+
+    const hb = await call<HeartbeatPage>("GET", `/me/heartbeats?session=${runs[0].session.id}&limit=10`, { token });
+    expect(hb.json.heartbeats).toHaveLength(10);
+    const rest = await call<HeartbeatPage>("GET", `/me/heartbeats?session=${runs[0].session.id}&limit=1000&after=${encodeURIComponent(hb.json.nextAfter!)}`, { token });
+    expect(hb.json.heartbeats.length + rest.json.heartbeats.length).toBe(runs[0].heartbeats.length);
+    expect(rest.json.nextAfter).toBeNull();
+
+    expect((await call("GET", "/me/sessions?from=abc", { token })).status).toBe(400);
+  });
+});
+
+describe("DATABASE_URL", () => {
+  it("accepts SQLite URLs and plain paths, and refuses other databases", () => {
+    expect(databasePath({ DATABASE_URL: "file:/data/jamtime.sqlite" })).toBe("/data/jamtime.sqlite");
+    expect(databasePath({ DATABASE_URL: "file:///data/jamtime.sqlite" })).toBe("/data/jamtime.sqlite");
+    expect(databasePath({ DATABASE_URL: "sqlite:///data/jamtime.sqlite?mode=rwc" })).toBe("/data/jamtime.sqlite");
+    expect(databasePath({ DATABASE_URL: "/data/x.db" })).toBe("/data/x.db");
+    expect(databasePath({ DATABASE_URL: "file:./data/x.db" })).toBe(`${process.cwd()}/data/x.db`);
+    expect(databasePath({ DATABASE_URL: ":memory:" })).toBe(":memory:");
+    expect(databasePath({ JAMTIME_DB: "/tmp/j.sqlite" })).toBe("/tmp/j.sqlite");
+    expect(databasePath({})).toBe(`${process.cwd()}/data/jamtime.sqlite`);
+    expect(() => databasePath({ DATABASE_URL: "postgresql://u:p@host:5432/db" })).toThrow(/SQLite/);
   });
 });
 

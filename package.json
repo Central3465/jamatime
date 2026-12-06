@@ -4,6 +4,9 @@
   "version": "0.1.0",
   "description": "JamTime \u2014 your musical journey, automatically tracked.",
   "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "postinstall": "node scripts/copy-mediapipe-wasm.mjs",
     "fetch-model": "node scripts/fetch-model.mjs",
@@ -21,7 +24,8 @@
     "e2e:accounts": "node e2e/run-accounts-e2e.mjs",
     "eval:model": "node eval/run-eval.mjs",
     "tauri": "tauri",
-    "cap": "cap"
+    "cap": "cap",
+    "start": "tsx server/index.ts"
   },
   "dependencies": {
     "@capacitor-community/sqlite": "^8.1.1",
@@ -35,7 +39,8 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.7",
-    "sql.js": "^1.17.0"
+    "sql.js": "^1.17.0",
+    "tsx": "^4.23.15"
   },
   "devDependencies": {
     "@capacitor/android": "^9.1.0",
@@ -49,7 +54,6 @@
     "@types/sql.js": "^1.16.1",
     "@vitejs/plugin-react": "^6.3.1",
     "tailwindcss": "^4.3.5",
-    "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.4.1",
     "vite-plugin-pwa": "^2.0.0",

@@ -1,5 +1,4 @@
-import { resolve } from "node:path";
-import { openDb } from "./db";
+import { databasePath, openDb } from "./db";
 import { recomputeAll } from "./verify";
 
 /**
@@ -11,7 +10,7 @@ import { recomputeAll } from "./verify";
  *   npm run server:cli -- recompute [username]
  */
 const [cmd, arg] = process.argv.slice(2);
-const db = openDb(resolve(process.env.JAMTIME_DB ?? "data/jamtime.sqlite"));
+const db = openDb(databasePath(process.env));
 
 function user(name: string | undefined) {
   if (!name) throw new Error("username required");

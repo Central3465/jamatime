@@ -4,10 +4,11 @@ import type { Store } from "../db/store";
 import { ApiClient, ApiError } from "./api";
 
 /**
- * Optional JamTime account. The app stays local-first: practice is tracked
- * and stored on the device exactly as before; when signed in, a background
- * sync uploads heartbeats and session summaries (never audio, never notes) so
- * the server can rank verified practice and show a public profile.
+ * JamTime account. Practice is tracked and stored on the device first (so it
+ * works offline); when signed in, a background sync uploads heartbeats and
+ * session summaries (never audio, never notes) to the JamTime server, and
+ * downloads what other devices uploaded, so the server's database holds the
+ * account's whole history and any device can restore it.
  *
  * Credentials (a bearer token) live in localStorage, separate from the
  * practice database so they're never included in backups/exports.
@@ -36,11 +37,14 @@ interface Persisted {
   lastSyncAt: number | null;
   /** Account the local database was last uploaded to. */
   linkedUserId: string | null;
+  /** Server change number this device has downloaded up to (GET /sync). */
+  pullCursor: number;
 }
 
 const KEY = "jamtime.account.v1";
 const AUTO_SYNC_MS = 60_000;
 const MAX_BATCHES_PER_SYNC = 25;
+const MAX_PULLS_PER_SYNC = 50;
 
 export function defaultServerUrl(): string {
   const env = (import.meta as { env?: Record<string, string | undefined> }).env;
@@ -62,7 +66,7 @@ export class AccountManager {
   ) {
     const storage = opts.storage === undefined ? (typeof localStorage !== "undefined" ? localStorage : null) : opts.storage;
     this.storage = storage;
-    let p: Persisted = { serverUrl: defaultServerUrl(), token: null, user: null, lastSyncAt: null, linkedUserId: null };
+    let p: Persisted = { serverUrl: defaultServerUrl(), token: null, user: null, lastSyncAt: null, linkedUserId: null, pullCursor: 0 };
     try {
       const raw = storage?.getItem(KEY);
       if (raw) p = { ...p, ...JSON.parse(raw) };
@@ -86,6 +90,13 @@ export class AccountManager {
   }
   get isAdmin() {
     return this.signedIn && this.state.user?.role === "admin";
+  }
+
+  private pulledListeners = new Set<() => void>();
+  /** Called after a sync downloaded changes into the local database. */
+  onDataPulled(fn: () => void): () => void {
+    this.pulledListeners.add(fn);
+    return () => this.pulledListeners.delete(fn);
   }
 
   subscribe(fn: (s: AccountState) => void): () => void {
@@ -169,9 +180,10 @@ export class AccountManager {
 
   private async adopt(token: string, user: Me) {
     this.api.token = token;
-    // A different account than this device last uploaded to: upload everything to it.
-    if (this.persisted.linkedUserId !== user.id) await this.store.markAllUnsynced();
-    this.save({ token, user, linkedUserId: user.id, lastSyncAt: this.persisted.linkedUserId === user.id ? this.persisted.lastSyncAt : null });
+    // A different account than this device last uploaded to: upload everything to it, and download all of its history.
+    const same = this.persisted.linkedUserId === user.id;
+    if (!same) await this.store.markAllUnsynced();
+    this.save({ token, user, linkedUserId: user.id, lastSyncAt: same ? this.persisted.lastSyncAt : null, pullCursor: same ? (this.persisted.pullCursor ?? 0) : 0 });
     this.set({ status: "signed-in", user, message: null });
     this.setSync({ lastSyncAt: this.persisted.lastSyncAt, lastError: null });
     if (user.timezone !== tz() && user.timezone === "UTC") void this.updateProfile({ timezone: tz() }).catch(() => undefined);
@@ -233,7 +245,7 @@ export class AccountManager {
 
   async deleteAccount(password: string) {
     await this.api.deleteAccount(password);
-    this.save({ linkedUserId: null, lastSyncAt: null });
+    this.save({ linkedUserId: null, lastSyncAt: null, pullCursor: 0 });
     this.clearSession("signed-out", null);
   }
 
@@ -262,6 +274,7 @@ export class AccountManager {
         await this.store.markSynced(batch);
         if (batch.heartbeats.length < 2000 && batch.sessions.length < 200) break;
       }
+      await this.pull();
       const now = Date.now() / 1000;
       this.save({ lastSyncAt: now });
       this.setSync({ state: "idle", lastSyncAt: now });
@@ -272,6 +285,20 @@ export class AccountManager {
     } finally {
       await this.refreshPending().catch(() => undefined);
     }
+  }
+
+  /** Downloads and merges what changed on the server since the last pull. */
+  private async pull() {
+    let changed = false;
+    for (let i = 0; i < MAX_PULLS_PER_SYNC; i++) {
+      const since = this.persisted.pullCursor ?? 0;
+      const res = await this.api.pull(since);
+      const n = await this.store.applyRemote(res);
+      if (n.instruments || n.sessions || n.heartbeats) changed = true;
+      this.save({ pullCursor: res.cursor });
+      if (!res.more || res.cursor <= since) break;
+    }
+    if (changed) this.pulledListeners.forEach((f) => f());
   }
 }
 

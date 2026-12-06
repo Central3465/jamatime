@@ -8,12 +8,15 @@ flute, piano, violin, guitar, drums, saxophone, trumpet or cello — and records
 it as practice sessions, with goals, streaks and analytics. Switch from flute to
 piano and back, and the session shows exactly that.
 
-It is local-first and private: audio is analysed on your device in one-second
-windows held only in memory. Nothing is ever recorded. Accounts are optional:
-signed out, nothing leaves the device; signed in, the app syncs heartbeats and
-session summaries (never audio, never notes) to a JamTime server, which powers a
-leaderboard, public profiles and an admin dashboard for reviewing suspicious
-heartbeats — like Hackatime.
+JamTime is a hosted web app: one public server (deployable to Railway) serves
+the app, the API and one SQLite database (`DATABASE_URL`). Sign in and your
+practice is stored on the server and follows you to any device; the app also
+keeps a local copy, so tracking works offline and catches up when you're back.
+Audio is analysed on your device in one-second windows held only in memory —
+nothing is ever recorded or uploaded, only heartbeats and session summaries
+(never audio, never notes). The server powers a leaderboard, public profiles
+and an admin dashboard for reviewing suspicious heartbeats — like Hackatime.
+Signed out, the app still works, with data kept only in the browser.
 
 ## Status
 
@@ -25,7 +28,8 @@ heartbeats — like Hackatime.
 | Web / PWA (sql.js + IndexedDB, offline service worker) | ✅ built and tested |
 | Desktop (Tauri 2, native SQLite via rusqlite) | 🟡 builds and boots on Linux (under Xvfb): native DB created, migrated and seeded. Microphone inside WebKitGTK not yet tested (no audio device here); macOS/Windows not built |
 | Mobile (Capacitor, native SQLite) | 🟡 Android project generates with mic permissions; not built (no Android SDK / Xcode here) |
-| Accounts, sync, leaderboard, profiles, account settings | ✅ working: Node server + one shared SQLite file; API, sync and full browser flow tested |
+| Accounts, two-way sync (upload + download to other devices), leaderboard, profiles, account settings | ✅ working: Node server + one shared SQLite file (`DATABASE_URL`); API, sync and full browser flow tested |
+| Hosting on Railway (`Dockerfile`, `railway.json`) | 🟡 runtime image contents tested locally; not yet deployed to Railway |
 | Admin dashboard: bans, leaderboard hiding, voiding sessions, heartbeat explorer, fraud signals, audit log | ✅ working, tested (API + browser) |
 
 ## Quick start
@@ -38,7 +42,59 @@ npm run build && npm run e2e     # full-app test with a fake microphone
 npm run build && npm run e2e:accounts   # accounts, sync, leaderboard, admin (real server)
 ```
 
-### Running the server (accounts, leaderboard, admin)
+## Deploying to Railway
+
+The repo has a `Dockerfile` and `railway.json`, so Railway builds and runs it
+as is: one service serving the web app and the API on Railway's `PORT`.
+
+1. Create a project from this GitHub repo (New Project → Deploy from GitHub repo).
+2. Add a **volume** to the service, mounted at `/data`. The SQLite database
+   lives there; without a volume it is wiped on every deploy.
+3. Set the service variables:
+   * `DATABASE_URL=file:/data/jamtime.sqlite` (any path on the volume; also
+     accepted: `sqlite:///data/jamtime.sqlite` or a plain path);
+   * `JAMTIME_ADMINS=yourname`, so your account becomes an admin when you sign up;
+   * optionally `JAMTIME_REGISTRATION=closed` once everyone has signed up.
+4. Generate a domain (Settings → Networking). Open it, go to **Account** and sign up.
+
+Notes: run **one replica** (SQLite is a single file and the rate limiter is in
+memory). Don't add a Railway Postgres plugin to this service: it would set
+`DATABASE_URL` to a `postgres://` URL, which the server refuses with an error.
+Railway's healthcheck uses `/api/v1/health`. Back up by copying the
+`.sqlite` file from the volume (stop the service, or use `sqlite3 .backup`).
+Desktop/mobile builds point at the deployment with `VITE_JAMTIME_SERVER=https://your-app.up.railway.app`
+at build time (or Account → Server address); set `JAMTIME_CORS_ORIGINS` if you
+want to limit which sites may call the API.
+
+The same image runs anywhere: `docker build -t jamtime . && docker run -p 8787:8787 -v jamtime-data:/data jamtime`.
+
+## API
+
+All endpoints are under `/api/v1`, JSON in and out, and authenticated with
+`Authorization: Bearer <token>` (from register/login) where marked 🔒.
+Timestamps are epoch seconds.
+
+| endpoint | |
+|---|---|
+| `GET /health`, `GET /config` | liveness; whether sign-ups are open |
+| `POST /auth/register`, `POST /auth/login` | `{username, password}` → `{token, user}` |
+| `POST /auth/logout` 🔒 | revoke this token |
+| `GET /me`, `PATCH /me`, `DELETE /me` 🔒 | your account; delete needs `{password}` |
+| `POST /me/password`, `GET /me/tokens`, `DELETE /me/tokens/:id` 🔒 | password and signed-in devices |
+| `POST /sync` 🔒 | upload `{instruments, sessions, heartbeats}` (what the app does every minute) |
+| `GET /sync?since=<cursor>` 🔒 | download everything changed after `cursor` (start at 0); repeat with the returned `cursor` while `more` is true |
+| `GET /me/sessions` 🔒 | your sessions with segments, newest first; `from`, `to`, `instrument`, `limit` (≤ 200), `before` (cursor), `deleted=1` |
+| `GET /me/sessions/:id` 🔒 | one session |
+| `GET /me/heartbeats` 🔒 | raw heartbeats, oldest first; `from`, `to`, `session`, `limit` (≤ 5000), `after` (cursor) |
+| `GET /me/instruments` 🔒 | your instrument catalogue |
+| `GET /leaderboard?period=7d\|30d\|all&instrument=` | verified-time ranking |
+| `GET /users/:username` | public profile and statistics |
+| `/admin/...` 🔒 admin | overview, users, bans, heartbeat explorer, voiding, audit log |
+
+Types for every response are in [`src/core/api.ts`](src/core/api.ts); the
+app's typed client is [`src/account/api.ts`](src/account/api.ts).
+
+### Running the server locally
 
 ```bash
 npm run build
@@ -46,8 +102,9 @@ JAMTIME_ADMINS=yourname npm run server   # API + web app on http://localhost:878
 ```
 
 During development run `npm run server` next to `npm run dev`; Vite proxies
-`/api` to it. Settings (environment variables): `JAMTIME_PORT` (8787),
-`JAMTIME_DB` (`data/jamtime.sqlite`), `JAMTIME_ADMINS` (comma-separated
+`/api` to it. Settings (environment variables, see `.env.example`): `PORT` /
+`JAMTIME_PORT` (8787), `DATABASE_URL` (SQLite file, default
+`data/jamtime.sqlite`; `JAMTIME_DB` still works), `JAMTIME_ADMINS` (comma-separated
 usernames that become admins when they sign up and at every start),
 `JAMTIME_REGISTRATION=closed`, `JAMTIME_CORS_ORIGINS`, `JAMTIME_STATIC`
 (`dist`). Admin CLI: `npm run server:cli -- promote|demote|unban <username>`,
