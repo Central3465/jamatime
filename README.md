@@ -101,8 +101,9 @@ npm run build
 JAMTIME_ADMINS=yourname npm run server   # API + web app on http://localhost:8787
 ```
 
-During development run `npm run server` next to `npm run dev`; Vite proxies
-`/api` to it. Settings (environment variables, see `.env.example`): `PORT` /
+During development, `npm run dev:all` starts both the API server (restarting
+on changes, :8787) and Vite (:5173), which proxies `/api` to it; Ctrl+C stops
+both. (Or run `npm run server` and `npm run dev` in two terminals.) Settings (environment variables, see `.env.example`): `PORT` /
 `JAMTIME_PORT` (8787), `DATABASE_URL` (SQLite file, default
 `data/jamtime.sqlite`; `JAMTIME_DB` still works), `JAMTIME_ADMINS` (comma-separated
 usernames that become admins when they sign up and at every start),
