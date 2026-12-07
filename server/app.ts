@@ -16,6 +16,7 @@ import {
   type AdminUserDetail,
   type AdminUserRow,
   type AuthResponse,
+  type HeartbeatPage,
   type HourBucket,
   type Leaderboard,
   type LeaderboardEntry,
@@ -23,6 +24,11 @@ import {
   type Me,
   type Profile,
   type PublicUser,
+  type SessionPage,
+  type SyncHeartbeat,
+  type SyncInstrument,
+  type SyncPullResponse,
+  type SyncSession,
   type SyncRejection,
   type SyncResponse,
   type TokenInfo,
@@ -30,7 +36,7 @@ import {
 import { BUILTIN_INSTRUMENTS, UNKNOWN_INSTRUMENT_COLOR } from "../src/core/instruments";
 import { uuid } from "../src/core/ids";
 import { dummyPasswordHash, hashPassword, hashToken, newToken, RateLimiter, verifyPassword } from "./auth";
-import { tx, type Db, type Row } from "./db";
+import { seqBlock, tx, type Db, type Row } from "./db";
 import { fraudSignals } from "./fraud";
 import { cleanText, HttpError, isValidTimezone, validateHeartbeat, validateInstrument, validateSession } from "./validate";
 import { recomputeAll, recomputeSession, recomputeVerified } from "./verify";
@@ -72,6 +78,77 @@ function toMe(u: Row): Me {
     showOnLeaderboard: Number(u.show_on_leaderboard) === 1,
     lastSyncAt: u.last_sync_at == null ? null : Number(u.last_sync_at),
   };
+}
+
+function toSyncInstrument(r: Row): SyncInstrument {
+  return {
+    id: String(r.id),
+    name: String(r.name),
+    family: String(r.family) as SyncInstrument["family"],
+    color: String(r.color),
+    isBuiltin: Number(r.is_builtin) === 1,
+    updatedAt: Number(r.updated_at),
+    deletedAt: r.deleted_at == null ? null : Number(r.deleted_at),
+  };
+}
+
+function toSyncSession(r: Row, segs: Row[]): SyncSession {
+  return {
+    id: String(r.id),
+    primaryInstrumentId: r.primary_instrument_id == null ? null : String(r.primary_instrument_id),
+    startedAt: Number(r.started_at),
+    endedAt: Number(r.ended_at),
+    durationSeconds: Number(r.duration_seconds),
+    avgConfidence: r.avg_confidence == null ? null : Number(r.avg_confidence),
+    source: String(r.source) as SyncSession["source"],
+    status: String(r.status) as SyncSession["status"],
+    edited: Number(r.edited) === 1,
+    device: String(r.device),
+    platform: String(r.platform),
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+    deletedAt: r.deleted_at == null ? null : Number(r.deleted_at),
+    segments: segs.map((g) => ({
+      id: String(g.id),
+      instrumentId: g.instrument_id == null ? null : String(g.instrument_id),
+      startedAt: Number(g.started_at),
+      endedAt: Number(g.ended_at),
+      durationSeconds: Number(g.duration_seconds),
+      source: String(g.source) as SyncSession["segments"][number]["source"],
+    })),
+  };
+}
+
+function toSyncHeartbeat(r: Row): SyncHeartbeat {
+  return {
+    id: String(r.client_id),
+    sessionId: String(r.session_id),
+    time: Number(r.time),
+    instrumentId: r.instrument_id == null ? null : String(r.instrument_id),
+    confidence: Number(r.confidence),
+    status: String(r.status) as SyncHeartbeat["status"],
+    source: String(r.source) as SyncHeartbeat["source"],
+    detector: String(r.detector),
+    device: String(r.device),
+    platform: String(r.platform),
+    levelDb: r.level_db == null ? null : Number(r.level_db),
+    fieldsHash: String(r.fields_hash),
+  };
+}
+
+/** Integer query parameter within [min, max]; `fallback` when absent. */
+function intParam(v: string | undefined, fallback: number, min: number, max: number): number {
+  if (v === undefined || v === "") return fallback;
+  const n = Number(v);
+  if (!Number.isFinite(n)) throw new HttpError(400, "Expected a number");
+  return Math.min(max, Math.max(min, Math.floor(n)));
+}
+
+function numParam(v: string | undefined): number | null {
+  if (v === undefined || v === "") return null;
+  const n = Number(v);
+  if (!Number.isFinite(n)) throw new HttpError(400, "Expected a number");
+  return n;
 }
 
 const PERIOD_SECONDS: Record<LeaderboardPeriod, number | null> = { "7d": 7 * 86400, "30d": 30 * 86400, all: null };
@@ -373,6 +450,7 @@ export function createApp(config: ServerConfig) {
     const result: SyncResponse = { sessions: 0, heartbeatsInserted: 0, heartbeatsUpdated: 0, duplicates: 0, rejected, serverTime: t };
 
     tx(db, () => {
+      const seq = seqBlock(db, sessions.length + heartbeats.length);
       const upInst = db.prepare(
         `INSERT INTO instruments (user_id, id, name, family, color, is_builtin, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(user_id, id) DO UPDATE SET name = excluded.name, family = excluded.family, color = excluded.color,
@@ -390,12 +468,12 @@ export function createApp(config: ServerConfig) {
 
       const getSession = db.prepare(`SELECT updated_at, deleted_at FROM sessions WHERE user_id = ? AND id = ?`);
       const upSession = db.prepare(
-        `INSERT INTO sessions (user_id, id, primary_instrument_id, started_at, ended_at, duration_seconds, avg_confidence, source, status, edited, device, platform, created_at, updated_at, deleted_at, received_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO sessions (user_id, id, primary_instrument_id, started_at, ended_at, duration_seconds, avg_confidence, source, status, edited, device, platform, created_at, updated_at, deleted_at, received_at, seq)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(user_id, id) DO UPDATE SET primary_instrument_id = excluded.primary_instrument_id, started_at = excluded.started_at,
            ended_at = excluded.ended_at, duration_seconds = excluded.duration_seconds, avg_confidence = excluded.avg_confidence,
            source = excluded.source, status = excluded.status, edited = excluded.edited, device = excluded.device, platform = excluded.platform,
-           updated_at = excluded.updated_at, deleted_at = excluded.deleted_at`,
+           updated_at = excluded.updated_at, deleted_at = excluded.deleted_at, seq = excluded.seq`,
       );
       const delSegs = db.prepare(`DELETE FROM segments WHERE user_id = ? AND session_id = ?`);
       const insSeg = db.prepare(
@@ -415,7 +493,7 @@ export function createApp(config: ServerConfig) {
         if (existing && Number(existing.updated_at) > s.updatedAt) continue;
         upSession.run(
           userId, s.id, s.primaryInstrumentId, s.startedAt, s.endedAt, s.durationSeconds, s.avgConfidence, s.source, s.status,
-          s.edited ? 1 : 0, s.device, s.platform, s.createdAt, s.updatedAt, s.deletedAt, t,
+          s.edited ? 1 : 0, s.device, s.platform, s.createdAt, s.updatedAt, s.deletedAt, t, seq(),
         );
         delSegs.run(userId, s.id);
         for (const g of s.segments) insSeg.run(userId, s.id, g.id, g.instrumentId, g.startedAt, g.endedAt, g.durationSeconds, g.source);
@@ -426,11 +504,11 @@ export function createApp(config: ServerConfig) {
       const sessionExists = db.prepare(`SELECT 1 FROM sessions WHERE user_id = ? AND id = ?`);
       const getHb = db.prepare(`SELECT instrument_id, source FROM heartbeats WHERE user_id = ? AND fields_hash = ?`);
       const insHb = db.prepare(
-        `INSERT INTO heartbeats (user_id, client_id, session_id, time, instrument_id, confidence, status, source, detector, device, platform, level_db, fields_hash, received_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO heartbeats (user_id, client_id, session_id, time, instrument_id, confidence, status, source, detector, device, platform, level_db, fields_hash, received_at, seq)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       // Corrections relabel a heartbeat but keep its hash (it's the same observation).
-      const fixHb = db.prepare(`UPDATE heartbeats SET instrument_id = ?, source = ? WHERE user_id = ? AND fields_hash = ?`);
+      const fixHb = db.prepare(`UPDATE heartbeats SET instrument_id = ?, source = ?, seq = ? WHERE user_id = ? AND fields_hash = ?`);
       let minT = Infinity;
       let maxT = -Infinity;
       for (const h of heartbeats) {
@@ -448,12 +526,12 @@ export function createApp(config: ServerConfig) {
         }
         const prev = getHb.get(userId, h.fieldsHash) as Row | undefined;
         if (!prev) {
-          insHb.run(userId, h.id, h.sessionId, h.time, h.instrumentId, h.confidence, h.status, h.source, h.detector, h.device, h.platform, h.levelDb, h.fieldsHash, t);
+          insHb.run(userId, h.id, h.sessionId, h.time, h.instrumentId, h.confidence, h.status, h.source, h.detector, h.device, h.platform, h.levelDb, h.fieldsHash, t, seq());
           result.heartbeatsInserted++;
           minT = Math.min(minT, h.time);
           maxT = Math.max(maxT, h.time);
         } else if (prev.instrument_id !== h.instrumentId || prev.source !== h.source) {
-          fixHb.run(h.instrumentId, h.source, userId, h.fieldsHash);
+          fixHb.run(h.instrumentId, h.source, seq(), userId, h.fieldsHash);
           result.heartbeatsUpdated++;
         } else {
           result.duplicates++;
@@ -465,6 +543,139 @@ export function createApp(config: ServerConfig) {
     });
     if (result.heartbeatsInserted || result.sessions) lbCache.clear();
     return json<SyncResponse>(c, result);
+  });
+
+  /** Sessions (with their segments) by id, for one user. */
+  const sessionsWithSegments = (userId: string, rows: Row[]): SyncSession[] => {
+    const segStmt = db.prepare(`SELECT * FROM segments WHERE user_id = ? AND session_id = ? ORDER BY started_at, id`);
+    return rows.map((r) => toSyncSession(r, segStmt.all(userId, String(r.id)) as Row[]));
+  };
+
+  // Download: what changed on the server since the device's last pull. This
+  // is how a new device (or a reinstalled app) gets its history back.
+  api.get("/sync", auth, (c) => {
+    const userId = String(me(c).id);
+    limit(`pull:${userId}`, 120, 60);
+    const since = intParam(c.req.query("since"), 0, 0, Number.MAX_SAFE_INTEGER);
+    const maxSessions = intParam(c.req.query("sessions"), SYNC_LIMITS.pullSessions, 1, SYNC_LIMITS.pullSessions);
+    const maxHeartbeats = intParam(c.req.query("heartbeats"), SYNC_LIMITS.pullHeartbeats, 1, SYNC_LIMITS.pullHeartbeats);
+
+    const instruments = (db.prepare(`SELECT * FROM instruments WHERE user_id = ? ORDER BY id`).all(userId) as Row[]).map(toSyncInstrument);
+    const sessRows = db.prepare(`SELECT * FROM sessions WHERE user_id = ? AND seq > ? ORDER BY seq LIMIT ?`).all(userId, since, maxSessions) as Row[];
+    const hbRows = db.prepare(`SELECT * FROM heartbeats WHERE user_id = ? AND seq > ? ORDER BY seq LIMIT ?`).all(userId, since, maxHeartbeats) as Row[];
+
+    // Every row up to the smallest "last seq" of a full page has been sent;
+    // anything sent beyond it is simply sent again next time (merges are idempotent).
+    const lastSeq = (rows: Row[]) => (rows.length ? Number(rows[rows.length - 1].seq) : since);
+    const full: number[] = [];
+    if (sessRows.length >= maxSessions) full.push(lastSeq(sessRows));
+    if (hbRows.length >= maxHeartbeats) full.push(lastSeq(hbRows));
+    const cursor = full.length ? Math.min(...full) : Math.max(lastSeq(sessRows), lastSeq(hbRows));
+
+    // Heartbeats need their session on the device: include any not already in the page.
+    const have = new Set(sessRows.map((r) => String(r.id)));
+    const getSession = db.prepare(`SELECT * FROM sessions WHERE user_id = ? AND id = ?`);
+    for (const id of new Set(hbRows.map((r) => String(r.session_id)))) {
+      if (have.has(id)) continue;
+      const r = getSession.get(userId, id) as Row | undefined;
+      if (r) {
+        sessRows.push(r);
+        have.add(id);
+      }
+    }
+
+    return json<SyncPullResponse>(c, {
+      instruments,
+      sessions: sessionsWithSegments(userId, sessRows),
+      heartbeats: hbRows.map(toSyncHeartbeat),
+      cursor,
+      more: full.length > 0,
+      serverTime: now(),
+    });
+  });
+
+  // ------------------------------------------------- your data (read API)
+
+  api.get("/me/instruments", auth, (c) => {
+    const userId = String(me(c).id);
+    const rows = db.prepare(`SELECT * FROM instruments WHERE user_id = ? AND deleted_at IS NULL ORDER BY name`).all(userId) as Row[];
+    return json<SyncInstrument[]>(c, rows.map(toSyncInstrument));
+  });
+
+  /**
+   * Your sessions, newest first. Query: from, to (epoch seconds, on
+   * started_at), instrument, limit (≤ 200), before (cursor from nextBefore),
+   * deleted=1 to include deleted sessions.
+   */
+  api.get("/me/sessions", auth, (c) => {
+    const userId = String(me(c).id);
+    const q = c.req.query();
+    const lim = intParam(q.limit, 50, 1, 200);
+    const where = ["user_id = ?"];
+    const args: (string | number)[] = [userId];
+    if (q.deleted !== "1") where.push("deleted_at IS NULL");
+    const from = numParam(q.from);
+    const to = numParam(q.to);
+    if (from !== null) where.push("started_at >= ?"), args.push(from);
+    if (to !== null) where.push("started_at < ?"), args.push(to);
+    if (q.instrument) {
+      where.push("(primary_instrument_id = ? OR EXISTS (SELECT 1 FROM segments g WHERE g.user_id = sessions.user_id AND g.session_id = sessions.id AND g.instrument_id = ?))");
+      args.push(q.instrument, q.instrument);
+    }
+    if (q.before) {
+      const [t, id] = q.before.split("|");
+      if (!Number.isFinite(Number(t)) || !id) throw new HttpError(400, "Bad cursor");
+      where.push("(started_at < ? OR (started_at = ? AND id < ?))");
+      args.push(Number(t), Number(t), id);
+    }
+    const rows = db
+      .prepare(`SELECT * FROM sessions WHERE ${where.join(" AND ")} ORDER BY started_at DESC, id DESC LIMIT ?`)
+      .all(...args, lim + 1) as Row[];
+    const page = rows.slice(0, lim);
+    const tail = page[page.length - 1];
+    return json<SessionPage>(c, {
+      sessions: sessionsWithSegments(userId, page),
+      nextBefore: rows.length > lim && tail ? `${Number(tail.started_at)}|${String(tail.id)}` : null,
+    });
+  });
+
+  api.get("/me/sessions/:id", auth, (c) => {
+    const userId = String(me(c).id);
+    const r = db.prepare(`SELECT * FROM sessions WHERE user_id = ? AND id = ?`).get(userId, c.req.param("id")) as Row | undefined;
+    if (!r) throw new HttpError(404, "No such session", "not_found");
+    return json<SyncSession>(c, sessionsWithSegments(userId, [r])[0]);
+  });
+
+  /**
+   * Your raw heartbeats, oldest first. Query: from, to (epoch seconds),
+   * session, limit (≤ 5000), after (cursor from nextAfter).
+   */
+  api.get("/me/heartbeats", auth, (c) => {
+    const userId = String(me(c).id);
+    const q = c.req.query();
+    const lim = intParam(q.limit, 1000, 1, SYNC_LIMITS.pullHeartbeats);
+    const where = ["user_id = ?"];
+    const args: (string | number)[] = [userId];
+    const from = numParam(q.from);
+    const to = numParam(q.to);
+    if (from !== null) where.push("time >= ?"), args.push(from);
+    if (to !== null) where.push("time < ?"), args.push(to);
+    if (q.session) where.push("session_id = ?"), args.push(q.session);
+    if (q.after) {
+      const [t, rid] = q.after.split("|").map(Number);
+      if (!Number.isFinite(t) || !Number.isFinite(rid)) throw new HttpError(400, "Bad cursor");
+      where.push("(time > ? OR (time = ? AND rowid_ > ?))");
+      args.push(t, t, rid);
+    }
+    const rows = db
+      .prepare(`SELECT * FROM heartbeats WHERE ${where.join(" AND ")} ORDER BY time, rowid_ LIMIT ?`)
+      .all(...args, lim + 1) as Row[];
+    const page = rows.slice(0, lim);
+    const tail = page[page.length - 1];
+    return json<HeartbeatPage>(c, {
+      heartbeats: page.map(toSyncHeartbeat),
+      nextAfter: rows.length > lim && tail ? `${Number(tail.time)}|${Number(tail.rowid_)}` : null,
+    });
   });
 
   // --------------------------------------------------------- leaderboard

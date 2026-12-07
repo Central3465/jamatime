@@ -15,7 +15,7 @@ import type {
   SessionSegment,
   SessionWithSegments,
 } from "../core/types";
-import type { SyncHeartbeat, SyncInstrument, SyncRequest, SyncSession } from "../core/api";
+import type { SyncHeartbeat, SyncInstrument, SyncPullResponse, SyncRequest, SyncSession } from "../core/api";
 import type { SqlDriver, SqlExecutor, SqlValue } from "./driver";
 import { migrate } from "./migrations";
 
@@ -463,8 +463,10 @@ export class Store {
 
   async activeSessions(): Promise<PracticeSession[]> {
     const rows = await this.driver.select<Row>(
-      `SELECT * FROM practice_sessions WHERE status = 'active' AND deleted_at IS NULL AND user_id = ? ORDER BY started_at`,
-      [this.userId],
+      // Only this device's: an active session downloaded from another device is
+      // still being recorded there, and must not be closed or rebuilt here.
+      `SELECT * FROM practice_sessions WHERE status = 'active' AND deleted_at IS NULL AND user_id = ? AND device = ? ORDER BY started_at`,
+      [this.userId, this.device.device],
     );
     return rows.map(mapSession);
   }
@@ -731,6 +733,119 @@ export class Store {
         await tx.execute(`UPDATE practice_heartbeats SET synced = 1 WHERE id = ? AND COALESCE(instrument_id, '') = ? AND source = ?`, [h.id, h.instrumentId ?? "", h.source]);
       }
     });
+  }
+
+  /**
+   * Merges what the account server sent (GET /sync) into this database:
+   * instruments and sessions last-writer-wins on updated_at, heartbeats
+   * inserted once (by id / fields hash). Everything merged is marked as
+   * synced, so it isn't uploaded back. Heartbeats older than the retention
+   * window are skipped, as they would be pruned anyway.
+   */
+  async applyRemote(pull: Pick<SyncPullResponse, "instruments" | "sessions" | "heartbeats">): Promise<{ instruments: number; sessions: number; heartbeats: number }> {
+    const settings = await this.getSettings();
+    const cutoff = nowSeconds() - settings.heartbeatRetentionDays * 86400;
+    const changed = { instruments: 0, sessions: 0, heartbeats: 0 };
+    await this.driver.transaction(async (tx) => {
+      const local = new Map((await tx.select<Row>(`SELECT id, updated_at FROM instruments`)).map((r) => [String(r.id), Number(r.updated_at)]));
+      for (const i of pull.instruments) {
+        const mine = local.get(i.id);
+        if (mine === undefined) {
+          await tx.execute(
+            `INSERT INTO instruments (id, name, family, color, model_labels, enabled, min_confidence, is_builtin, created_at, updated_at, deleted_at, synced_at)
+             VALUES (?, ?, ?, ?, '[]', 1, NULL, ?, ?, ?, ?, ?)`,
+            [i.id, i.name, i.family, i.color, i.isBuiltin ? 1 : 0, i.updatedAt, i.updatedAt, i.deletedAt, i.updatedAt],
+          );
+        } else if (mine < i.updatedAt) {
+          await tx.execute(
+            `UPDATE instruments SET name = ?, family = ?, color = ?, updated_at = ?, deleted_at = ?, synced_at = ? WHERE id = ?`,
+            [i.name, i.family, i.color, i.updatedAt, i.deletedAt, i.updatedAt, i.id],
+          );
+        } else continue;
+        local.set(i.id, i.updatedAt);
+        changed.instruments++;
+      }
+      // Instrument references must resolve locally (foreign keys); unknown ones become "unidentified".
+      const inst = (id: string | null) => (id !== null && local.has(id) ? id : null);
+
+      const sessions = new Set<string>();
+      const touched = new Set<string>();
+      for (const s of pull.sessions) {
+        const rows = await tx.select<Row>(`SELECT updated_at FROM practice_sessions WHERE id = ?`, [s.id]);
+        sessions.add(s.id);
+        if (rows[0] && Number(rows[0].updated_at) >= s.updatedAt) continue;
+        const cols = [
+          inst(s.primaryInstrumentId), s.startedAt, s.endedAt, s.durationSeconds, s.avgConfidence, s.source, s.status,
+          s.edited ? 1 : 0, s.device, s.platform, s.createdAt, s.updatedAt, s.deletedAt, s.updatedAt,
+        ];
+        if (rows[0]) {
+          await tx.execute(
+            `UPDATE practice_sessions SET primary_instrument_id = ?, started_at = ?, ended_at = ?, duration_seconds = ?, avg_confidence = ?,
+               source = ?, status = ?, edited = ?, device = ?, platform = ?, created_at = ?, updated_at = ?, deleted_at = ?, synced_at = ?
+             WHERE id = ?`,
+            [...cols, s.id],
+          );
+        } else {
+          await tx.execute(
+            `INSERT INTO practice_sessions (primary_instrument_id, started_at, ended_at, duration_seconds, avg_confidence, source, status,
+               edited, device, platform, created_at, updated_at, deleted_at, synced_at, id, user_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [...cols, s.id, this.userId],
+          );
+        }
+        await tx.execute(`DELETE FROM session_segments WHERE session_id = ?`, [s.id]);
+        for (const g of s.segments) {
+          await tx.execute(
+            `INSERT OR REPLACE INTO session_segments (id, session_id, instrument_id, started_at, ended_at, duration_seconds, avg_confidence, heartbeat_count, source)
+             VALUES (?, ?, ?, ?, ?, ?, NULL, 0, ?)`,
+            [g.id, s.id, inst(g.instrumentId), g.startedAt, g.endedAt, g.durationSeconds, g.source],
+          );
+        }
+        touched.add(s.id);
+        changed.sessions++;
+      }
+
+      for (const h of pull.heartbeats) {
+        if (h.time < cutoff) continue;
+        if (!sessions.has(h.sessionId)) {
+          const exists = await tx.select<Row>(`SELECT 1 AS x FROM practice_sessions WHERE id = ?`, [h.sessionId]);
+          if (!exists[0]) continue;
+          sessions.add(h.sessionId);
+        }
+        const r = await tx.execute(
+          `INSERT OR IGNORE INTO practice_heartbeats (id, user_id, session_id, time, instrument_id, confidence, status, source, detector, device, platform, level_db, segment_hint, fields_hash, created_at, synced)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 1)`,
+          [h.id, this.userId, h.sessionId, h.time, inst(h.instrumentId), h.confidence, h.status, h.source, h.detector, h.device, h.platform, h.levelDb, h.fieldsHash, h.time],
+        );
+        let n = r.changes;
+        if (!n) {
+          // Relabelled on another device; local, not-yet-uploaded corrections win.
+          n = (
+            await tx.execute(
+              `UPDATE practice_heartbeats SET instrument_id = ?, source = ?
+               WHERE fields_hash = ? AND synced = 1 AND (COALESCE(instrument_id, '') <> ? OR source <> ?)`,
+              [inst(h.instrumentId), h.source, h.fieldsHash, inst(h.instrumentId) ?? "", h.source],
+            )
+          ).changes;
+        }
+        if (n) {
+          touched.add(h.sessionId);
+          changed.heartbeats++;
+        }
+      }
+      for (const id of touched) {
+        await tx.execute(
+          `UPDATE session_segments SET heartbeat_count = (
+             SELECT COUNT(*) FROM practice_heartbeats h
+             WHERE h.session_id = session_segments.session_id AND h.status = 'playing'
+               AND h.time >= session_segments.started_at AND h.time <= session_segments.ended_at
+               AND COALESCE(h.instrument_id, '') = COALESCE(session_segments.instrument_id, ''))
+           WHERE session_id = ?`,
+          [id],
+        );
+      }
+    });
+    return changed;
   }
 
   async pendingSync(): Promise<{ sessions: number; heartbeats: number }> {

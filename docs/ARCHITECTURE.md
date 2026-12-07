@@ -115,6 +115,17 @@ relabels them); deletions travel as tombstones. Signing in to a different
 account re-uploads the device's history to it. Notes, goals and settings never
 leave the device.
 
+After uploading, each sync also **downloads** (`GET /api/v1/sync?since=`): server
+migration 2 stamps every session and heartbeat write with a number from
+`sync_counter`, and the device asks for everything after the last number it
+saw, in pages (each page carries the sessions its heartbeats belong to, and the
+full instrument catalogue). `Store.applyRemote` merges it last-writer-wins and
+marks it synced, so nothing echoes back. A device only ever recovers or
+finalises its *own* active sessions. This makes the server's database the
+account's home: a new device, or a reinstalled app, gets its history back on
+sign-in. The server's SQLite file is set by `DATABASE_URL` (see the README for
+hosting on Railway).
+
 **Verified time** (`server/verify.ts`) is Hackatime's rule run server-side over
 an account's *merged* heartbeat timeline: each `playing` heartbeat earns the gap
 to the previous heartbeat (≤ 65 s, previous also `playing`), `paused` breaks the

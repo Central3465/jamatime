@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 
 /**
  * JamTime's shared (server) database: one SQLite file holding every account,
@@ -149,7 +149,69 @@ CREATE TABLE admin_actions (
 CREATE INDEX idx_admin_actions_created ON admin_actions(created_at);
 `,
   },
+  {
+    version: 2,
+    name: "pull_sync",
+    // Change sequence numbers so devices can download what changed since
+    // their last pull (GET /api/v1/sync). Every write of a session or a
+    // heartbeat takes a fresh number from sync_counter.
+    sql: `
+CREATE TABLE sync_counter (id INTEGER PRIMARY KEY CHECK (id = 1), seq INTEGER NOT NULL);
+INSERT INTO sync_counter (id, seq) VALUES (1, 1);
+ALTER TABLE sessions ADD COLUMN seq INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE heartbeats ADD COLUMN seq INTEGER NOT NULL DEFAULT 1;
+CREATE INDEX idx_sessions_user_seq ON sessions(user_id, seq);
+CREATE INDEX idx_heartbeats_user_seq ON heartbeats(user_id, seq);
+`,
+  },
 ];
+
+/**
+ * Reserves `count` consecutive change numbers and returns a function handing
+ * them out in order. Call inside the write transaction.
+ */
+export function seqBlock(db: Db, count: number): () => number {
+  const r = db.prepare(`UPDATE sync_counter SET seq = seq + ? WHERE id = 1 RETURNING seq`).get(Math.max(1, count)) as { seq: number };
+  let next = Number(r.seq) - Math.max(1, count) + 1;
+  const last = Number(r.seq);
+  return () => {
+    if (next > last) throw new Error("seqBlock exhausted");
+    return next++;
+  };
+}
+
+/**
+ * Where the SQLite file lives. DATABASE_URL wins (Railway, Heroku-style
+ * hosting), then JAMTIME_DB, then data/jamtime.sqlite. Accepted forms:
+ *
+ *   DATABASE_URL=file:/data/jamtime.sqlite      (absolute)
+ *   DATABASE_URL=file:./data/jamtime.sqlite     (relative to the working dir)
+ *   DATABASE_URL=sqlite:///data/jamtime.sqlite  (absolute)
+ *   DATABASE_URL=/data/jamtime.sqlite           (plain path)
+ *   DATABASE_URL=:memory:                       (throwaway, for tests)
+ */
+export function databasePath(env: Record<string, string | undefined>): string {
+  const raw = (env.DATABASE_URL ?? "").trim();
+  if (!raw) return resolve(env.JAMTIME_DB ?? "data/jamtime.sqlite");
+  if (raw === ":memory:") return raw;
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(raw)?.[1]?.toLowerCase();
+  if (scheme && scheme !== "file" && scheme !== "sqlite" && scheme !== "sqlite3" && !/^[a-z]$/i.test(scheme)) {
+    throw new Error(
+      `DATABASE_URL uses "${scheme}:", but JamTime stores its data in SQLite. ` +
+        `Set DATABASE_URL to a SQLite file such as file:/data/jamtime.sqlite (on Railway, a path on a mounted volume).`,
+    );
+  }
+  let path = raw;
+  if (scheme && scheme.length > 1) {
+    path = raw.slice(scheme.length + 1);
+    // file://host/path and sqlite:///path: drop the authority part ("//" or "//localhost").
+    if (path.startsWith("//")) path = path.slice(2).replace(/^localhost(?=\/)/i, "");
+    path = path.replace(/[?#].*$/, "");
+    path = decodeURIComponent(path);
+  }
+  if (!path) throw new Error("DATABASE_URL has no file path");
+  return path === ":memory:" ? path : resolve(path);
+}
 
 export function openDb(path: string): Db {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });

@@ -185,6 +185,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => clearInterval(t);
   }, [boot, invalidate]);
 
+  // Practice downloaded from the account (other devices, or a restore): refresh everything.
+  useEffect(() => {
+    if (!boot) return;
+    return boot.account.onDataPulled(() => {
+      void boot.store.listInstruments().then((inst) => {
+        setInstruments(inst);
+        boot.live.update(settings, inst);
+        invalidate();
+      });
+    });
+  }, [boot, settings, invalidate]);
+
   // Any local data change (edits, deletes, manual sessions) is queued for sync.
   useEffect(() => {
     if (boot && dataVersion > 0) boot.account.notifyChanged();

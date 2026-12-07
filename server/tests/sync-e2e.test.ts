@@ -147,4 +147,45 @@ describe("app ⇄ server sync", () => {
     expect(acc.state.message).toContain("Testing bans");
     acc.stop();
   });
+
+  it("restores an account's history on a second device and keeps both devices in step", async () => {
+    await practise([[3, null], [10 * 60, FLUTE], [10, null]]);
+    const a = account();
+    a.setServerUrl(base);
+    await a.register("alice", "correct horse battery");
+    await a.sync();
+    const [sessionA] = await store.listSessions();
+
+    // A second device: empty database, same account.
+    const storeB = await Store.open(await openSqlJs(), { device: "laptop", platform: "test" });
+    const b = new AccountManager(storeB, { label: "laptop", storage: null });
+    let pulled = 0;
+    b.onDataPulled(() => pulled++);
+    b.setServerUrl(base);
+    await b.login("alice", "correct horse battery");
+    await b.sync();
+    expect(pulled).toBeGreaterThan(0);
+    const [sessionB] = await storeB.listSessions();
+    expect(sessionB.id).toBe(sessionA.id);
+    expect(sessionB.durationSeconds).toBeCloseTo(sessionA.durationSeconds, 3);
+    expect(sessionB.segments.map((g) => g.instrumentId)).toEqual(sessionA.segments.map((g) => g.instrumentId));
+    expect((await storeB.heartbeatsForSession(sessionA.id)).length).toBe((await store.heartbeatsForSession(sessionA.id)).length);
+    // Downloaded data isn't uploaded back, and a remote session is never "recovered" here.
+    expect(await storeB.pendingSync()).toEqual({ sessions: 0, heartbeats: 0 });
+    expect(await storeB.activeSessions()).toEqual([]);
+
+    // An edit on device B reaches device A.
+    await storeB.deleteSession(sessionA.id);
+    await b.sync();
+    await a.sync();
+    expect(await store.listSessions()).toEqual([]);
+    expect((await new ApiClient(base).leaderboard("7d", null)).entries).toHaveLength(0);
+
+    // Nothing changes when there is nothing new.
+    pulled = 0;
+    await b.sync();
+    expect(pulled).toBe(0);
+    a.stop();
+    b.stop();
+  });
 });

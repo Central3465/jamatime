@@ -125,9 +125,40 @@ export interface SyncResponse {
   serverTime: number;
 }
 
+/**
+ * GET /sync?since=<cursor>: everything on the server that changed after
+ * `cursor` (0 = everything). Instruments are always sent in full (there are
+ * only a few); sessions arrive with their segments, and every session a
+ * heartbeat belongs to is included. Pass `cursor` back as `since` until
+ * `more` is false.
+ */
+export interface SyncPullResponse {
+  instruments: SyncInstrument[];
+  sessions: SyncSession[];
+  heartbeats: SyncHeartbeat[];
+  cursor: number;
+  more: boolean;
+  serverTime: number;
+}
+
+/** GET /me/sessions: newest first. Pass `nextBefore` as `before` for the next page. */
+export interface SessionPage {
+  sessions: SyncSession[];
+  nextBefore: string | null;
+}
+
+/** GET /me/heartbeats: oldest first. Pass `nextAfter` as `after` for the next page. */
+export interface HeartbeatPage {
+  heartbeats: SyncHeartbeat[];
+  nextAfter: string | null;
+}
+
 /** Limits enforced by the server; the client batches below them. */
 export const SYNC_LIMITS = {
   heartbeats: 5000,
+  /** Most sessions / heartbeats one pull (GET /sync) returns. */
+  pullSessions: 500,
+  pullHeartbeats: 5000,
   sessions: 500,
   instruments: 200,
   segmentsPerSession: 200,
